@@ -296,7 +296,8 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
 .sam-mark { position: relative; transition: none !important; animation: none !important; }
 .sam-mark .sam-figure { transition: none !important; animation: none !important; }
 .sam-mark .sam-figure:not(.sam-zoom-in):not(.sam-zoom-out) { transform: none !important; }
-.sam-mark .sam-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sam-mark .sam-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+.sam-mark .sam-zoom-out { z-index: 0; }
 @keyframes sam-zoom-in {
   from { opacity: 0; transform: scale(.86); }
   35% { opacity: 1; }

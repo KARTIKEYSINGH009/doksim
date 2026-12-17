@@ -319,7 +319,7 @@ export function SamMark({
     };
     const scheduleLoopReplay = () => {
       const s = stateRef.current;
-      const gap = s === "idle" || s === "rest" ? 3000 : 1200;
+      const gap = 0; /* continuous loop, no calm gap to strand on */
       gapUntil.current = Date.now() + gap;
       if (loopTimer.current) window.clearTimeout(loopTimer.current);
       loopTimer.current = window.setTimeout(() => {
@@ -434,6 +434,12 @@ export function SamMark({
       if (fallbackRef.current) return;
       const s = stateRef.current;
       const now = Date.now();
+      /* Geometry is truth: a rail mark in the viewport plays even
+         if an observer callback was missed or stale. */
+      const r = video.getBoundingClientRect();
+      visibleRef.current = r.width > 0 && r.height > 0 &&
+        r.bottom > 0 && r.right > 0 &&
+        r.top < window.innerHeight && r.left < window.innerWidth;
       if (!isVisible()) {
         if (!video.paused) video.pause();
         return;
@@ -441,7 +447,8 @@ export function SamMark({
       if (video.ended) {
         if (LOOP_STATES.has(s)) {
           if (now >= gapUntil.current && !loopTimer.current) replay();
-        } else if (ONE_SHOT.has(s) && endedAt.current && now - endedAt.current > 900) {
+        } else if (ONE_SHOT.has(s) && s !== "returning" && s !== "waving" && s !== "leaving" &&
+            endedAt.current && now - endedAt.current > 900) {
           /* Parent timer drifted or was throttled in a background
              tab: advance instead of holding the last frame. */
           advanceOnce(s);
@@ -451,12 +458,15 @@ export function SamMark({
       if (video.paused) {
         if (!expectedPlaying()) return;
         if (!pausedSince.current) pausedSince.current = now;
-        if (now - lastPlayAttempt.current > 600) play();
-        if (ONE_SHOT.has(s) && now - pausedSince.current > 3000) advanceOnce(s);
+        if (now - lastPlayAttempt.current > 450) play();
+        /* Returning/waving/leaving never skip on a pause: the
+           wave must be seen in full; parent timers advance them. */
+        if (ONE_SHOT.has(s) && s !== "returning" && s !== "waving" && s !== "leaving" &&
+            now - pausedSince.current > 3000) advanceOnce(s);
         return;
       }
       pausedSince.current = 0;
-      if (now - lastProgressAt.current > 1800 && expectedPlaying()) {
+      if (now - lastProgressAt.current > 1200 && expectedPlaying()) {
         /* Playing but the frame is frozen: nudge, reload, then
            replay a loop or advance a one-shot. */
         recoveryCount.current += 1;
@@ -582,6 +592,7 @@ export function SamMark({
             poster={clipSrc ? POSTER[clipSrc] : undefined}
             muted
             playsInline
+            loop={LOOP_STATES.has(effective)}
             preload="auto"
             disablePictureInPicture
             className={`sam-figure sam-figure-video sam-layer${zoomKey > 0 ? " sam-zoom-in" : ""}${effective === "leaving" || effective === "returning" || effective === "waving" ? " sam-figure-closeup" : ""}`}

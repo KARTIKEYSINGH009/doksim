@@ -207,6 +207,8 @@ export function DoksimApp() {
     momentTimer.current = window.setTimeout(() => setMoment(null), ms);
   }, []);
   const [arrival, setArrival] = useState<SamState>("connecting");
+  const arrivalRef = useRef(arrival);
+  arrivalRef.current = arrival;
   /* Typing or focusing the composer calls Sam back: he walks into
      the frame, waves, then listens. Only from away/leaving. */
   const callSamBack = useCallback(() => {
@@ -214,8 +216,9 @@ export function DoksimApp() {
     clearPresenceTimers();
     setPresence("returning");
     /* Walk-return clip: 2.4s walking in, then the wave to 4.7s. */
-    presenceTimers.current.push(window.setTimeout(() => setPresence("waving"), 2400));
-    presenceTimers.current.push(window.setTimeout(() => setPresence("present"), 4700));
+    presenceTimers.current.push(window.setTimeout(() => setPresence("waving"), 2600));
+    /* Wave held in full, then smooth zoom to listening. */
+    presenceTimers.current.push(window.setTimeout(() => setPresence("present"), 5300));
   }, []);
   const [showMovements, setShowMovements] = useState(false);
   /* Sam perks up only when Sam actually marks something:
@@ -246,7 +249,7 @@ export function DoksimApp() {
     } else if (state === "returning" && presenceRef.current === "returning") {
       clearPresenceTimers();
       setPresence("waving");
-      presenceTimers.current.push(window.setTimeout(() => setPresence("present"), 2300));
+      presenceTimers.current.push(window.setTimeout(() => setPresence("present"), 2700));
     } else if (state === "waving" && presenceRef.current === "waving") {
       clearPresenceTimers();
       setPresence("present");
@@ -346,13 +349,18 @@ export function DoksimApp() {
     scene === "review" || drawerOpen || blindOpen;
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("away")) setPresence("away");
-    let lastActivity = Date.now();
-    const touch = () => { lastActivity = Date.now(); };
-    window.addEventListener("pointerdown", touch);
-    window.addEventListener("keydown", touch);
+    /* 25s counts only continuous present-and-idle time: arrival,
+       waking, listening, typing, focus and any pointer/key activity
+       reset it. Sam never steps away 8s after landing. */
+    let idleSince = Date.now();
+    const touch = () => { idleSince = Date.now(); };
+    const events = ["pointerdown", "pointermove", "keydown", "focusin", "input", "touchstart", "wheel"] as const;
+    events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
     const tick = window.setInterval(() => {
-      if (busyRef.current) { lastActivity = Date.now(); return; }
-      if (presenceRef.current === "present" && Date.now() - lastActivity > 25000) {
+      const eligible = presenceRef.current === "present" &&
+        arrivalRef.current === "idle" && !busyRef.current;
+      if (!eligible) { idleSince = Date.now(); return; }
+      if (Date.now() - idleSince > 25000) {
         clearPresenceTimers();
         setMoment(null); setNoticing(false);
         if (momentTimer.current) window.clearTimeout(momentTimer.current);
@@ -366,8 +374,7 @@ export function DoksimApp() {
     }, 1000);
     return () => {
       window.clearInterval(tick);
-      window.removeEventListener("pointerdown", touch);
-      window.removeEventListener("keydown", touch);
+      events.forEach((e) => window.removeEventListener(e, touch));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
