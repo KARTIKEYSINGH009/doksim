@@ -229,7 +229,39 @@ export function DoksimApp() {
     /* Milestone clip runs 5s; never cut it mid-movement. */
     noticeTimer.current = window.setTimeout(() => setNoticing(false), 5000);
   }, []);
+  const momentRef = useRef(moment);
+  momentRef.current = moment;
+  const noticingRef = useRef(noticing);
+  noticingRef.current = noticing;
+  /* One-shot movement that cannot play even after SamMark's
+     watchdog recovery advances here instead of freezing: leaving
+     lands away (plain circle), returning cuts to the wave, the
+     wave cuts to present/listening, a moment or noticing clears,
+     waking settles to idle. Idempotent against current state, so
+     the hidden twin mark can never double-advance him. */
+  const handleSamStuck = useCallback((state: SamState) => {
+    if (state === "leaving" && presenceRef.current === "leaving") {
+      clearPresenceTimers();
+      setPresence("away");
+    } else if (state === "returning" && presenceRef.current === "returning") {
+      clearPresenceTimers();
+      setPresence("waving");
+      presenceTimers.current.push(window.setTimeout(() => setPresence("present"), 2300));
+    } else if (state === "waving" && presenceRef.current === "waving") {
+      clearPresenceTimers();
+      setPresence("present");
+    } else if (state === "noticing" && noticingRef.current) {
+      if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+      setNoticing(false);
+    } else if (momentRef.current === state) {
+      if (momentTimer.current) window.clearTimeout(momentTimer.current);
+      setMoment(null);
+    } else if (state === "waking") {
+      setArrival((a) => (a === "waking" ? "idle" : a));
+    }
+  }, []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioWatchdog = useRef<number | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -364,6 +396,7 @@ export function DoksimApp() {
     window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: false } }));
   }, []);
   const stopAudio = useCallback(() => {
+    if (audioWatchdog.current) { window.clearInterval(audioWatchdog.current); audioWatchdog.current = null; }
     if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
     stopMouth();
     setPlaying(false);
@@ -401,6 +434,22 @@ export function DoksimApp() {
     }
     audio.onended = () => { stopMouth(); setPlaying(false); };
     audio.onpause = () => { stopMouth(); setPlaying(false); };
+    /* A voice clip that errors or stalls must not leave Sam on
+       the speaking plate with a frozen mouth. */
+    audio.onerror = () => { if (audioRef.current === audio) stopAudio(); };
+    let lastAudioTime = -1;
+    let lastAudioProgress = Date.now();
+    if (audioWatchdog.current) window.clearInterval(audioWatchdog.current);
+    audioWatchdog.current = window.setInterval(() => {
+      if (audioRef.current !== audio) return;
+      if (audio.paused || audio.ended) { lastAudioProgress = Date.now(); return; }
+      if (Math.abs(audio.currentTime - lastAudioTime) > 0.01) {
+        lastAudioTime = audio.currentTime;
+        lastAudioProgress = Date.now();
+      } else if (Date.now() - lastAudioProgress > 4000) {
+        stopAudio();
+      }
+    }, 1000);
     audio.play().catch(() => setPlaying(false));
   }, [stopAudio, stopMouth]);
   useEffect(() => () => stopAudio(), [stopAudio]);
@@ -693,12 +742,12 @@ export function DoksimApp() {
 
   /* Today: Sam already mid-thought. The open loop is real or absent. */
   const todayCard = (
-    <section aria-label="Today with Sam" className="today-inset px-3 py-3 sm:p-4 scene-enter">
+    <section aria-label="Today with Sam" className="today-inset px-3 py-3 sm:p-4">
       <div className="flex flex-col items-center text-center gap-2.5 sm:gap-3.5 lg:flex-row lg:items-start lg:text-left">
         {/* Mobile's one Sam presence. Desktop already has the rail hero,
             so repeating him here only adds noise. */}
         <span className="shrink-0 lg:hidden">
-          <SamMark size={68} state={samState} label="Sam Bennett, present" />
+          <SamMark size={68} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
         </span>
         <div className="min-w-0 flex-1">
           <p className="eyebrow">Today{todayLine ? ` · ${todayLine}` : ""}</p>
@@ -842,9 +891,9 @@ export function DoksimApp() {
 
       <div ref={mainRef} className="layout-shell max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 pb-28 lg:pt-5 lg:pb-6 grid gap-4 lg:gap-6 lg:grid-cols-[248px_minmax(0,1fr)_348px] items-start">
         {/* Left rail: Sam, his name, the room's few doors. */}
-        <aside aria-label="Sam Bennett" className="zone-rail hidden lg:block lg:sticky lg:top-[76px] p-5 scene-enter">
+        <aside aria-label="Sam Bennett" className="zone-rail hidden lg:block lg:sticky lg:top-[76px] p-5">
           <div className="flex flex-col items-center text-center">
-            <SamMark size={172} state={samState} label="Sam Bennett, present" />
+            <SamMark size={172} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
             <p className="font-serif font-semibold text-[24px] leading-tight mt-3">Sam Bennett</p>
             <p className="mt-1.5"><SamPresence state={samState} /></p>
             <p className="font-serif text-[14.5px] leading-relaxed text-ink-secondary mt-3">

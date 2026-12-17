@@ -185,7 +185,9 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
    hair and shoes clear of the rim, never cropped. */
 .sam-mark-large { border-radius: 50%; }
 .sam-mark-large .sam-figure { width: 100%; height: 100%; object-fit: contain; object-position: 50% 50%; }
-.sam-mark-large .sam-figure-video { width: 100%; height: 100%; object-fit: contain; background: #f7f1e3; }
+/* Every clip is square: cover fills the circle identically for
+   engine and walk clips, so hard cuts never change Sam's scale. */
+.sam-mark-large .sam-figure-video { width: 100%; height: 100%; object-fit: cover; background: #f7f1e3; }
 
 .sam-mark[data-state="noticing"] { border-color: var(--brass); }
 .sam-presence[data-state="noticing"] .sam-bars span { height: 10px; background: var(--brass); }
@@ -287,13 +289,34 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
   .today-actions button{white-space:nowrap}
 }
 
-/* One movement layer at a time. Sam's frame never transitions,
-   scales or zooms between states: every change is a hard cut.
-   Leaving/returning cut straight to the close-up walk frame. */
-.sam-mark, .sam-mark .sam-figure {
-  transition: none !important;
-  animation: none !important;
-  transform: none !important;
+/* One moving Sam at a time. Clip changes crossfade with a smooth
+   zoom (Kartikey confirmed): incoming close-up scales in while the
+   outgoing held frame scales up and fades, 750ms ease, matched
+   centre framing, no ghost double movement. Reduced motion: cut. */
+.sam-mark { position: relative; transition: none !important; animation: none !important; }
+.sam-mark .sam-figure { transition: none !important; animation: none !important; }
+.sam-mark .sam-figure:not(.sam-zoom-in):not(.sam-zoom-out) { transform: none !important; }
+.sam-mark .sam-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+@keyframes sam-zoom-in {
+  from { opacity: 0; transform: scale(.86); }
+  35% { opacity: 1; }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes sam-zoom-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.16); }
+}
+.sam-mark .sam-zoom-in {
+  animation: sam-zoom-in .75s cubic-bezier(.22,.61,.21,1) both !important;
+  transform-origin: 50% 42%;
+}
+.sam-mark .sam-zoom-out {
+  animation: sam-zoom-out .75s cubic-bezier(.22,.61,.21,1) both !important;
+  transform-origin: 50% 42%;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sam-mark .sam-zoom-in, .sam-mark .sam-zoom-out { animation: none !important; }
 }
 .sam-figure-closeup { object-fit: cover !important; object-position: 50% 50%; }
 .sam-presence[data-state="away"] .sam-presence-dot { background: var(--ink-muted); }
