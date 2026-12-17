@@ -1,0 +1,303 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Doksim tokens. One accent (oxblood), everything else ink on paper. */
+:root {
+  --bg-paper: #f7f3ec;
+  --bg-surface: #fffdf8;
+  --bg-surface-muted: #efe8db;
+  --ink-primary: #1b1712;
+  --ink-secondary: #4a4238;
+  --ink-muted: #7a6f60;
+  --border-hairline: #ddd2bf;
+  --border-strong: #1b1712;
+  --accent: #8a3324;
+  --accent-hover: #6f281c;
+  --accent-tint: #f3e2da;
+  --brass: #a37c3f;
+  --brass-tint: #f1e7d3;
+  --on-accent: #fff8f2;
+  --status-high: #8a3324;
+  --status-medium: #4a4238;
+  --status-low: #7a6f60;
+  --radius-xs: 10px; --radius-sm: 14px; --radius-md: 20px;
+  --radius-lg: 26px; --radius-xl: 32px; --radius-pill: 999px;
+  --radius: var(--radius-md);
+  --ease-smooth: cubic-bezier(.22,.61,.21,1);
+  --shadow-soft: 0 1px 2px rgb(27 23 18 / .05), 0 10px 30px rgb(27 23 18 / .07);
+  --shadow-lift: 0 2px 4px rgb(27 23 18 / .06), 0 16px 40px rgb(27 23 18 / .11);
+  --shadow-focus: 0 0 0 4px var(--accent-tint), 0 14px 36px rgb(27 23 18 / .10);
+}
+[data-theme="dark"] {
+  --bg-paper: #14110e;
+  --bg-surface: #1d1915;
+  --bg-surface-muted: #27211b;
+  --ink-primary: #f2ece1;
+  --ink-secondary: #c9bda9;
+  --ink-muted: #9a8c78;
+  --border-hairline: #3a322a;
+  --border-strong: #f2ece1;
+  --accent: #d98a63;
+  --accent-hover: #e79d78;
+  --accent-tint: #33231c;
+  --brass: #c9a35f;
+  --brass-tint: #2e2718;
+  --on-accent: #1b120c;
+  --status-high: #d98a63;
+  --status-medium: #c9bda9;
+  --status-low: #9a8c78;
+  --shadow-soft: 0 1px 2px rgb(0 0 0 / .28), 0 12px 32px rgb(0 0 0 / .30);
+  --shadow-lift: 0 2px 6px rgb(0 0 0 / .32), 0 18px 44px rgb(0 0 0 / .38);
+  --shadow-focus: 0 0 0 4px var(--accent-tint), 0 16px 40px rgb(0 0 0 / .36);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg-paper); color: var(--ink-primary);
+  overflow-x: hidden; -webkit-font-smoothing: antialiased;
+  transition: background-color .38s var(--ease-smooth), color .38s var(--ease-smooth);
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius-sm); }
+aside, header, section, article, button, input, select, textarea, [class*="bg-surface"], [class*="bg-paper"] {
+  transition-property: background-color, border-color, color, box-shadow, transform, opacity;
+  transition-duration: .28s; transition-timing-function: var(--ease-smooth);
+}
+* { scrollbar-width: thin; scrollbar-color: var(--border-hairline) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: var(--border-hairline); border-radius: var(--radius-pill); border: 2px solid transparent; background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background: var(--ink-muted); background-clip: padding-box; }
+.soft-card { border-radius: var(--radius-card, 28px); box-shadow: var(--shadow-soft); }
+.soft-lift:hover:not(:disabled) { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+.soft-lift:active:not(:disabled) { transform: translateY(0) scale(.99); }
+.composer-shell { border-radius: var(--radius-xl); box-shadow: var(--shadow-soft); transition: box-shadow .32s var(--ease-smooth), border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth); }
+.composer-shell:focus-within { border-color: var(--accent); box-shadow: var(--shadow-focus); }
+.composer-input { border: 0 !important; background: transparent !important; box-shadow: none !important; border-radius: var(--radius-lg) !important; }
+.composer-input:focus { outline: none !important; }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.overlay-enter { animation: fade-in .28s var(--ease-smooth) both; }
+
+.btn-primary, .btn-secondary, .btn-quiet {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: 600 15px/1.2 "Inter", system-ui, sans-serif;
+  padding: 13px 22px; border-radius: var(--radius-pill); cursor: pointer;
+  border: 1px solid transparent; text-decoration: none;
+  transition: background-color .28s var(--ease-smooth), border-color .28s var(--ease-smooth), color .28s var(--ease-smooth), box-shadow .28s var(--ease-smooth), transform .28s var(--ease-smooth);
+}
+.btn-primary { background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-soft); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); box-shadow: var(--shadow-lift); }
+.btn-primary:active:not(:disabled) { transform: translateY(0) scale(.98); }
+.btn-secondary { background: var(--bg-surface); color: var(--ink-primary); border-color: var(--border-strong); }
+.btn-secondary:hover:not(:disabled) { background: var(--bg-surface-muted); transform: translateY(-1px); box-shadow: var(--shadow-soft); }
+.btn-secondary:active:not(:disabled) { transform: translateY(0) scale(.98); }
+.btn-quiet { background: transparent; color: var(--ink-secondary); padding: 10px 14px; font-size: 13px; }
+.btn-quiet:hover:not(:disabled) { color: var(--accent); background: var(--bg-surface-muted); }
+.btn-quiet:active:not(:disabled) { transform: scale(.97); }
+.btn-primary:disabled, .btn-secondary:disabled, .btn-quiet:disabled {
+  opacity: .45; cursor: not-allowed; transform: none;
+}
+.field {
+  width: 100%; background: var(--bg-surface); color: var(--ink-primary);
+  border: 1px solid var(--border-hairline); border-radius: var(--radius-md);
+  padding: 12px 16px; font: 400 15px/1.55 "Inter", system-ui, sans-serif;
+}
+.field::placeholder { color: var(--ink-muted); }
+.field:hover { border-color: var(--ink-muted); }
+.field:focus { border-color: var(--accent); outline: none; box-shadow: var(--shadow-focus); }
+.field:disabled { opacity: .55; cursor: not-allowed; }
+.eyebrow {
+  font: 600 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .14em; text-transform: uppercase; color: var(--accent);
+}
+.mono-dimmed { opacity: .38; transition: opacity .3s ease; }
+.mono-sharp { opacity: 1; transition: opacity .3s ease; }
+.mono-clue { background: var(--accent-tint); padding: 1px 7px; border-radius: var(--radius-pill); cursor: pointer; }
+@keyframes enter-up { from { opacity: 0; } to { opacity: 1; } }
+.scene-enter { animation: enter-up .42s var(--ease-smooth) both; }
+@keyframes sheet-slide { from { opacity: 0; transform: translateY(48px); } to { opacity: 1; transform: none; } }
+.sheet-enter { animation: sheet-slide .38s var(--ease-smooth) both; }
+@keyframes drawer-slide { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
+.drawer-enter { animation: drawer-slide .38s var(--ease-smooth) both; }
+@keyframes pulse-dot { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.observe-pulse { animation: pulse-dot 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+/* Sam presence states, riffed from voice-companion state models.
+   The state lives on Sam, never on an orb. Honest states only:
+   idle, listening while you type, thinking while he reads,
+   speaking while his voice plays. */
+.sam-presence { display: inline-flex; white-space: nowrap; align-items: center; gap: 7px; }
+.sam-presence-dot { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--accent); flex-shrink: 0; }
+.sam-presence[data-state="speaking"] .sam-presence-dot { animation: none; }
+.sam-bars { display: inline-flex; align-items: center; gap: 2.5px; height: 12px; }
+.sam-bars span { width: 2.5px; height: 4px; border-radius: var(--radius-pill); background: var(--accent); transition: height .28s var(--ease-smooth); }
+.sam-presence[data-state="speaking"] .sam-bars span { animation: sam-bar .9s ease-in-out infinite; }
+.sam-presence[data-state="speaking"] .sam-bars span:nth-child(2) { animation-delay: .18s; }
+.sam-presence[data-state="speaking"] .sam-bars span:nth-child(3) { animation-delay: .36s; }
+.sam-presence[data-state="listening"] .sam-bars span { height: 7px; }
+.sam-presence[data-state="thinking"] .sam-bars span:nth-child(2) { height: 10px; }
+@keyframes sam-bar { 0%,100% { height: 4px; } 50% { height: 12px; } }
+.sam-status-word {
+  font: 600 10.5px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .12em; text-transform: uppercase; color: var(--accent);
+}
+/* Sam's notebook as a journal page: ruled entries, margin counts. */
+.journal-entry { border-bottom: 1px solid var(--border-hairline); }
+.journal-entry:last-child { border-bottom: 0; }
+.journal-margin {
+  font: 500 10.5px/1.5 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--ink-muted);
+}
+.composer-status {
+  font: 500 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .06em; color: var(--ink-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sam-presence-dot, .sam-bars span { animation: none !important; }
+}
+
+/* v3: Sam, movable. Real movement clips carry the large
+   presence marks, mapped to real work in SamMark.tsx. Small marks
+   are a still image. No CSS whole-image motion anywhere, so the
+   clip never fights a transform and there is no ghost layer. */
+.sam-mark {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center;
+  border-radius: var(--radius-pill); overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  background: #f7f1e3;
+  box-shadow: var(--shadow-soft);
+}
+/* Sam always stands on ivory paper, both themes. */
+.sam-figure {
+  width: 100%; height: 100%; object-fit: contain; object-position: 50% 50%;
+  display: block; user-select: none; pointer-events: none;
+}
+.sam-figure-video { object-position: 50% 50%; background: #f7f1e3; }
+/* Circle profile plate: full-body Sam centred inside the circle,
+   hair and shoes clear of the rim, never cropped. */
+.sam-mark-large { border-radius: 50%; }
+.sam-mark-large .sam-figure { width: 100%; height: 100%; object-fit: contain; object-position: 50% 50%; }
+.sam-mark-large .sam-figure-video { width: 100%; height: 100%; object-fit: contain; background: #f7f1e3; }
+
+.sam-mark[data-state="noticing"] { border-color: var(--brass); }
+.sam-presence[data-state="noticing"] .sam-bars span { height: 10px; background: var(--brass); }
+@media (prefers-reduced-motion: reduce) {
+  .sam-mark .sam-figure { animation: none !important; }
+}
+/* v3 trust furniture: status pill, source chip, evidence highlight. */
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 600 10.5px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .1em; text-transform: uppercase;
+  color: var(--accent); background: var(--accent-tint);
+  border: 1px solid var(--border-hairline); border-radius: var(--radius-pill);
+  padding: 3px 10px; white-space: nowrap;
+}
+.source-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 500 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  color: var(--ink-secondary); background: var(--bg-paper);
+  border: 1px dashed var(--border-hairline); border-radius: var(--radius-pill);
+  padding: 3px 10px;
+}
+.evidence-quote {
+  background: var(--brass-tint); color: var(--ink-primary);
+  border-radius: 6px; padding: 1px 5px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.trust-disclosure summary {
+  cursor: pointer; list-style: none;
+  font: 600 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--accent);
+}
+.trust-disclosure summary::-webkit-details-marker { display: none; }
+.trust-disclosure summary:hover { color: var(--accent-hover); }
+.mobile-tabbar { padding-bottom: env(safe-area-inset-bottom); }
+
+/* Layout separation: three zones, three surfaces, one baseline.
+   Left Sam rail on surface, centre conversation on its own warm
+   inset, right reference as one grouped desk panel. Cards inside
+   a zone never float on the page background again. */
+:root{
+  --bg-conversation:#f1e9da;
+  --bg-reference:#ece1cd;
+  --border-reference:#cdbb98;
+}
+[data-theme="dark"]{
+  --bg-conversation:#1a1511;
+  --bg-reference:#211a13;
+  --border-reference:#4a3d2c;
+}
+.zone-rail{
+  border:1px solid var(--border-hairline);background:var(--bg-surface);
+  border-radius:var(--radius-xl);box-shadow:var(--shadow-soft);
+}
+.zone-conversation{
+  border:1px solid var(--border-hairline);background:var(--bg-conversation);
+  border-radius:36px;box-shadow:var(--shadow-soft);
+  padding:14px;display:flex;flex-direction:column;gap:12px;
+}
+.zone-reference{
+  border:1px solid var(--border-reference);background:var(--bg-reference);
+  border-radius:32px;box-shadow:var(--shadow-soft);
+  padding:16px 18px 8px;
+}
+.reference-section{padding:16px 2px 18px;border-bottom:1px solid var(--border-hairline)}
+.reference-section:last-child{border-bottom:0}
+.today-inset{
+  border:1px solid var(--border-hairline);background:var(--bg-surface);
+  border-radius:28px;
+}
+/* Composer anchored to the conversation zone, above mobile tabs. */
+.zone-conversation .composer-shell{
+  position:sticky;bottom:72px;z-index:20;background:var(--bg-surface);
+}
+@media (min-width:1024px){
+  .zone-conversation{padding:20px;gap:14px;min-height:calc(100dvh - 116px)}
+  .zone-conversation .composer-shell{bottom:20px}
+  .zone-reference{max-height:calc(100dvh - 96px);overflow-y:auto}
+  .zone-rail{max-height:calc(100dvh - 96px);overflow-y:auto}
+}
+@media (max-width:640px){
+  .zone-conversation{border-radius:30px;padding:12px;gap:10px}
+  .zone-reference{border-radius:28px;padding:14px 16px 6px}
+}
+@media (max-width:1023px){
+  .zone-conversation{padding-bottom:138px}
+  .zone-conversation .composer-shell{
+    position:fixed;left:12px;right:12px;
+    bottom:calc(64px + env(safe-area-inset-bottom));z-index:25;
+  }
+}
+@media (max-width:640px){
+  .today-inset{padding:10px 12px}
+  .today-inset .sam-mark{width:52px!important;height:52px!important}
+  .today-headline{font-size:15.5px!important;line-height:1.28!important}
+  .today-inset .source-chip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .today-actions{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .today-actions::-webkit-scrollbar{display:none}
+  .today-actions button{white-space:nowrap}
+}
+
+/* One movement layer at a time. Sam's frame never transitions,
+   scales or zooms between states: every change is a hard cut.
+   Leaving/returning cut straight to the close-up walk frame. */
+.sam-mark, .sam-mark .sam-figure {
+  transition: none !important;
+  animation: none !important;
+  transform: none !important;
+}
+.sam-figure-closeup { object-fit: cover !important; object-position: 50% 50%; }
+.sam-presence[data-state="away"] .sam-presence-dot { background: var(--ink-muted); }
+.sam-presence[data-state="waving"] .sam-presence-dot,
+.sam-presence[data-state="milestone"] .sam-presence-dot,
+.sam-presence[data-state="attentive"] .sam-presence-dot,
+.sam-presence[data-state="noticing"] .sam-presence-dot { background: var(--brass); }
