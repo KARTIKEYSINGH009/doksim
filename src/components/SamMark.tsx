@@ -337,6 +337,13 @@ export function SamMark({
       lastTime.current = video.currentTime;
     };
     const onTimeUpdate = () => {
+      /* Arrival wake plays the waking clip's first stretch only.
+         The clip stretches a second time near 3.5s; live that
+         read as Sam waking up twice. Advance to idle before it,
+         even if the parent settle timer is throttled. */
+      if (stateRef.current === "waking" && video.currentTime >= 2.65) {
+        advanceOnce("waking");
+      }
       if (Math.abs(video.currentTime - lastTime.current) > 0.01) {
         lastTime.current = video.currentTime;
         lastProgressAt.current = Date.now();

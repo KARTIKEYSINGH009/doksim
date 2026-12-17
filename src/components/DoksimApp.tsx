@@ -206,7 +206,11 @@ export function DoksimApp() {
     if (momentTimer.current) window.clearTimeout(momentTimer.current);
     momentTimer.current = window.setTimeout(() => setMoment(null), ms);
   }, []);
-  const [arrival, setArrival] = useState<SamState>("connecting");
+  /* Arrival starts in the single wake itself: no connecting
+     idle-closeup first, and only the waking clip's first stretch
+     plays (the clip stretches again near 3.5s, which read live as
+     waking up twice). Then idle close-up loops, sustained. */
+  const [arrival, setArrival] = useState<SamState>("waking");
   const arrivalRef = useRef(arrival);
   arrivalRef.current = arrival;
   /* Typing or focusing the composer calls Sam back: he walks into
@@ -333,9 +337,11 @@ export function DoksimApp() {
     }
     setArrived(true);
     if (new URLSearchParams(window.location.search).has("movements")) setShowMovements(true);
-    const wake = window.setTimeout(() => setArrival("waking"), 1200);
-    const settle = window.setTimeout(() => setArrival("idle"), 6200);
-    return () => { window.clearTimeout(wake); window.clearTimeout(settle); };
+    /* One wake, first stretch only, settle to idle at 2.7s.
+       No cleanup clearing: StrictMode's double-invoked effect
+       runs cleanup then re-runs into the arrivalDone guard, so
+       clearing here would kill the settle timer for good. */
+    window.setTimeout(() => setArrival((a) => (a === "waking" ? "idle" : a)), 2700);
   }, []);
   /* Idle vision: after 25s of real inactivity Sam walks out of the
      circle and the plate sits empty. Never while he is speaking,
