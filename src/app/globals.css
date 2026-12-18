@@ -72,8 +72,8 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
 .soft-card { border-radius: var(--radius-card, 28px); box-shadow: var(--shadow-soft); }
 .soft-lift:hover:not(:disabled) { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .soft-lift:active:not(:disabled) { transform: translateY(0) scale(.99); }
-.composer-shell { border-radius: var(--radius-xl); box-shadow: var(--shadow-soft); transition: box-shadow .32s var(--ease-smooth), border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth); }
-.composer-shell:focus-within { border-color: var(--accent); box-shadow: var(--shadow-focus); }
+.composer-shell { border-radius: var(--radius-xl); box-shadow: none; border-color: var(--brass); transition: box-shadow .32s var(--ease-smooth), border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth); }
+.composer-shell:focus-within { border-color: var(--accent); box-shadow: none; }
 .composer-input { border: 0 !important; background: transparent !important; box-shadow: none !important; border-radius: var(--radius-lg) !important; }
 .composer-input:focus { outline: none !important; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -258,26 +258,21 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
   border:1px solid var(--border-hairline);background:var(--bg-surface);
   border-radius:28px;
 }
-/* Composer anchored to the conversation zone, above mobile tabs. */
+/* Composer lives in the conversation flow, sticky to the bottom
+   of the screen once the thread grows. Never fixed over content:
+   in the fresh state it sits under Sam's opening lines, in view. */
 .zone-conversation .composer-shell{
-  position:sticky;bottom:72px;z-index:20;background:var(--bg-surface);
+  position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));
+  z-index:20;background:var(--bg-surface);
 }
 @media (min-width:1024px){
-  .zone-conversation{padding:20px;gap:14px;min-height:calc(100dvh - 116px)}
-  .zone-conversation .composer-shell{bottom:20px}
+  .zone-conversation{padding:20px;gap:14px}
+  .zone-conversation .composer-shell{bottom:16px}
   .zone-reference{max-height:calc(100dvh - 96px);overflow-y:auto}
-  .zone-rail{max-height:calc(100dvh - 96px);overflow-y:auto}
 }
 @media (max-width:640px){
-  .zone-conversation{border-radius:30px;padding:12px;gap:10px}
+  .zone-conversation{border-radius:30px;padding:10px;gap:8px}
   .zone-reference{border-radius:28px;padding:14px 16px 6px}
-}
-@media (max-width:1023px){
-  .zone-conversation{padding-bottom:138px}
-  .zone-conversation .composer-shell{
-    position:fixed;left:12px;right:12px;
-    bottom:calc(64px + env(safe-area-inset-bottom));z-index:25;
-  }
 }
 @media (max-width:640px){
   .today-inset{padding:10px 12px}

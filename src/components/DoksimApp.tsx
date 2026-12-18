@@ -19,7 +19,8 @@ type Tab = "today" | "sam" | "people" | "notebook";
 type Turn = { id: number; kind: "sam" | "user"; text: string };
 type Report = { read: SamReadResponse; offline: boolean; note: CaseFileNote | null; label: string; local?: boolean };
 type Pinned = { label: string; transcript: string; pages: string[]; thumbs: string[] };
-type Person = { name: string; note: string; mentions: number };
+type Person = { name: string; note: string; mentions: number; source?: string; sourceCaseId?: string };
+type PendingAttachment = { id: string; file: File; thumb?: string };
 type CaseItem = { id: string; label: string; when: number; report: Report; pinned: Pinned | null; turns: Turn[] };
 
 const PEOPLE_KEY = "doksim-sam-notebook-v1";
@@ -58,7 +59,7 @@ function SamPresence({ state }: { state: SamState }) {
     <span className="sam-presence" data-state={state} role="status" aria-label={`Sam is ${SAM_STATE_LINE[state].toLowerCase()}`}>
       <span aria-hidden="true" className="sam-presence-dot" />
       <span aria-hidden="true" className="sam-bars"><span /><span /><span /></span>
-      <span className="sam-status-word">{SAM_STATE_LINE[state]}</span>
+      {state === "away" ? <span className="sam-status-word">{SAM_STATE_LINE[state]}</span> : <span className="sr-only">{SAM_STATE_LINE[state]}</span>}
     </span>
   );
 }
@@ -254,6 +255,10 @@ export function DoksimApp() {
   const [report, setReport] = useState<Report | null>(null);
   const [highlighted, setHighlighted] = useState<string[]>([]);
   const [activeClue, setActiveClue] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [evidenceOpen, setEvidenceOpen] = useState(true);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [openLoopDismissed, setOpenLoopDismissed] = useState<string | null>(null);
 
   const [unlockedFiles, setUnlockedFiles] = useState<string[]>(["collins-street"]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -348,14 +353,14 @@ ${callback}` }];
     setPeople(next);
     try { window.localStorage.setItem(PEOPLE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   };
-  const rememberPerson = useCallback((name: string, note: string) => {
+  const rememberPerson = useCallback((name: string, note: string, source?: string, sourceCaseId?: string) => {
     const clean = name.trim();
     if (!clean) return;
     setPeople((prev) => {
       const found = prev.find((p) => p.name.toLowerCase() === clean.toLowerCase());
       const next = found
-        ? prev.map((p) => p === found ? { ...p, mentions: p.mentions + 1, note: note.trim() || p.note } : p)
-        : [{ name: clean, note: note.trim(), mentions: 1 }, ...prev];
+        ? prev.map((p) => p === found ? { ...p, mentions: p.mentions + 1, note: note.trim() || p.note, source: source || p.source, sourceCaseId: sourceCaseId || p.sourceCaseId } : p)
+        : [{ name: clean, note: note.trim(), mentions: 1, source, sourceCaseId }, ...prev];
       try { window.localStorage.setItem(PEOPLE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
@@ -417,6 +422,14 @@ ${callback}` }];
   const sendTalk = (e: React.FormEvent) => {
     e.preventDefault();
     const text = talk.trim();
+    if (pendingAttachments.length) {
+      const files = pendingAttachments.map((a) => a.file);
+      pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
+      setPendingAttachments([]);
+      setTalk("");
+      void handleFiles(files);
+      return;
+    }
     if (!text) return;
     setTalk("");
     const lines = text.split("\n").filter((l) => l.trim());
@@ -444,7 +457,7 @@ ${callback}` }];
     if (!briefWho.trim()) { setNotice("Sam needs a name, or at least a role. Who are you facing?"); return; }
     setNotice("");
     const returning = people.some((p) => p.name.toLowerCase() === briefWho.trim().toLowerCase());
-    rememberPerson(briefWho, briefOff);
+    rememberPerson(briefWho, briefOff, `Brief${briefWhen.trim() ? ` · ${briefWhen.trim()}` : ""}`);
     setFlipped({});
     setBriefDone(true);
     showMoment("making", 5000);
@@ -480,7 +493,7 @@ ${callback}` }];
     setApprovedDraft(null);
     setDrafts(makeDrafts(draftWant));
     showMoment("making", 5000);
-    if (draftWho.trim()) rememberPerson(draftWho, "Draft written in the office.");
+    if (draftWho.trim()) rememberPerson(draftWho, "Draft written in the office.", "Draft written with Sam");
     say(`Draft it${draftWho.trim() ? ` for ${draftWho.trim()}` : ""}.`,
       "Three tones, all built from your own sentence. Read them out loud in your head. The one that sounds like you on a calm day is usually the right one. Approve it and it is yours to copy. I never send.");
   };
@@ -512,9 +525,52 @@ ${callback}` }];
     setReport(rep);
     const item: CaseItem = { id: `case-${Date.now()}`, label: rep.label, when: Date.now(), report: rep, pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, thumbs: [] } : null, turns: [] };
     setActiveCaseId(item.id);
+    setEvidenceOpen(true);
+    if (rep.label && rep.label !== "Pasted thread") rememberPerson(rep.label, "Thread read in the office.", (pinnedOverride ?? pinned)?.label || rep.label, item.id);
     setCases((prev) => { const next = [item, ...prev].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
     say("What do you see, Sam?", samLine);
     goScene("report");
+  };
+  const stageFiles = (files: File[]) => {
+    if (!files.length) return;
+    callSamBack();
+    setPendingAttachments((prev) => {
+      const images = prev.filter((a) => a.file.type.startsWith("image/")).length;
+      const pdfs = prev.filter((a) => a.file.type === "application/pdf" || a.file.name.toLowerCase().endsWith(".pdf")).length;
+      let imgCount = images; let pdfCount = pdfs;
+      const next = [...prev];
+      for (const file of files) {
+        const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+        if (isPdf) { if (pdfCount >= 1) continue; pdfCount++; }
+        else if (file.type.startsWith("image/")) { if (imgCount >= 3) continue; imgCount++; }
+        else continue;
+        next.push({ id: `${file.name}-${file.size}-${Date.now()}-${next.length}`, file, thumb: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
+      }
+      if (next.length === prev.length) setNotice("Sam takes 1 to 3 screenshots, or one PDF, at a time.");
+      else setNotice("");
+      return next;
+    });
+  };
+  const removeAttachment = (id: string) => setPendingAttachments((prev) => {
+    const gone = prev.find((a) => a.id === id);
+    if (gone?.thumb) URL.revokeObjectURL(gone.thumb);
+    return prev.filter((a) => a.id !== id);
+  });
+  const postInputAction = (kind: "inspect" | "draft" | "compare") => {
+    if (!pinned || !report) return;
+    if (kind === "inspect") {
+      const top = report.read.clues[0];
+      say("Inspect the phrasing.", top
+        ? `Stay with this exact line: "${top.quote}" It is marked ${top.confidence}${top.is_guess ? ", guess" : ""}. ${top.why_it_matters} The ordinary explanations sit beside it in the dossier, so we test the phrasing, we do not convict it.`
+        : "No single line carries enough weight to inspect alone. That itself is information: ask for one verifiable detail in writing.");
+    } else if (kind === "draft") {
+      say("Draft my reply.", followUpReply("Draft a 2-line response that doesn't sound needy", pinned.transcript, report.read, pinned.pages));
+    } else {
+      const earlier = cases.find((c) => c.id !== activeCaseId);
+      say("Compare with the earlier note.", earlier
+        ? `Earlier case on the desk: ${earlier.label}. Then, the marked line was "${earlier.report.read.clues[0]?.quote || "not marked"}". Now it is "${report.read.clues[0]?.quote || "not marked"}". Same person or not, watch what changed: numbers, deadlines, or who asks the questions.`
+        : "No earlier note to compare yet, and I will not invent one. This case is saved in the sidebar, so the next thread from them gives us a real comparison.");
+    }
   };
   const handleFiles = async (files: File[]) => {
     if (!files.length || extracting) return;
@@ -567,7 +623,6 @@ ${callback}` }];
       } else {
         const note = pickEarnedCaseFile(data.read, contextType, Boolean(userHunch.trim()));
         unlockFile(note.id);
-        if (targetName.trim() && !mask) rememberPerson(targetName, "Thread read in the office.");
         setComposer("");
         const livePinned: Pinned = { label: targetName && !mask ? targetName : "Pasted thread", transcript, pages: pinned?.pages?.length ? pinned.pages : [transcript], thumbs: pinned?.thumbs || [] };
         setPinned(livePinned);
@@ -581,14 +636,16 @@ ${callback}` }];
 
   const newConversation = () => {
     setActiveCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
+    pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
+    setPendingAttachments([]); setEvidenceOpen(true); setPrefsOpen(false);
     setTurns([{ id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." }]);
     setTab("today"); goScene("sit"); setMobileNav(false);
     window.setTimeout(() => composerRef.current?.focus(), 60);
   };
   const openCase = (item: CaseItem) => {
-    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned);
+    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned); setEvidenceOpen(true);
     if (item.turns?.length) setTurns(item.turns);
-    setMobileNav(false); goScene("report");
+    setMobileNav(false); setPrefsOpen(false); goScene("report");
   };
   const sidebarBody = (collapsed: boolean) => (
     <div className="flex flex-col gap-1 h-full min-h-0">
@@ -627,13 +684,26 @@ ${callback}` }];
         <button type="button" aria-label="People Sam remembers" onClick={() => { setTab("people"); goScene("notebook"); setMobileNav(false); }}
           className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2" /><path d="M3.5 20c.6-3.2 2.7-5 5.5-5s4.9 1.8 5.5 5M16 5.5a3.2 3.2 0 0 1 0 5.6M17.5 15.4c1.7.7 2.7 2.2 3 4.6" /></svg>
-          {!collapsed && "People"}
+          {!collapsed && <>People{people.length > 0 && <span className="ml-auto text-[11px] text-ink-muted">{people.length}</span>}</>}
         </button>
-        <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
-          className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" /></svg>
-          {!collapsed && (theme === "light" ? "Dark theme" : "Light theme")}
-        </button>
+        <div className="relative">
+          <button type="button" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}
+            className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" /></svg>
+            {!collapsed && "Preferences"}
+          </button>
+          {prefsOpen && (
+            <div role="dialog" aria-label="Preferences" className={`absolute bottom-full mb-2 z-30 w-[220px] border border-hairline bg-surface rounded-[20px] p-3 space-y-2 scene-enter ${collapsed ? "left-0" : "left-0"}`}>
+              <p className="journal-margin">Preferences</p>
+              <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
+                className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
+                <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
+              </button>
+              <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device. No account, no sync yet.</p>
+              <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -649,18 +719,41 @@ ${callback}` }];
   const talkComposer = (id: string, placeholder: string) => (
     <form onSubmit={sendTalk} aria-label="One bar: talk, paste a thread, drop screenshots or a PDF"
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => { e.preventDefault(); setDragOver(false); void handleFiles(Array.from(e.dataTransfer.files)); }}
+      onDrop={(e) => { e.preventDefault(); setDragOver(false); stageFiles(Array.from(e.dataTransfer.files)); }}
       className={`composer-shell sticky bottom-3 z-20 border bg-surface p-1.5 ${dragOver ? "border-accent" : "border-hairline"}`}>
+      {(pendingAttachments.length > 0 || talk.split("\n").filter((l) => l.trim()).length >= 3) && (
+        <div aria-label="Attachment tray" className="flex flex-wrap gap-1.5 px-1.5 pt-1 pb-1.5">
+          {pendingAttachments.map((a) => (
+            <span key={a.id} className="inline-flex items-center gap-2 border border-hairline bg-paper rounded-full pl-1.5 pr-1 py-1 text-[12px] max-w-full">
+              {a.thumb ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={a.thumb} alt="" className="w-7 h-7 rounded-full object-cover border border-hairline" />
+              ) : <span aria-hidden="true" className="journal-margin px-1">PDF</span>}
+              <span className="truncate max-w-[160px]">{a.file.name}</span>
+              <span className="text-ink-muted">{Math.max(1, Math.round(a.file.size / 1024))} KB</span>
+              <button type="button" aria-label={`Remove ${a.file.name}`} onClick={() => removeAttachment(a.id)}
+                className="w-6 h-6 rounded-full hover:bg-surface-muted text-ink-secondary" >×</button>
+            </span>
+          ))}
+          {talk.split("\n").filter((l) => l.trim()).length >= 3 && (
+            <span className="inline-flex items-center gap-2 border border-dashed border-hairline bg-paper rounded-full px-2.5 py-1.5 text-[12px]">
+              Pasted thread · {talk.split("\n").filter((l) => l.trim()).length} lines
+              <button type="button" aria-label="Remove pasted thread" onClick={() => setTalk("")} className="w-6 h-6 rounded-full hover:bg-surface-muted text-ink-secondary">×</button>
+            </span>
+          )}
+          {pendingAttachments.length > 0 && <span className="composer-status self-center">Press send and Sam reads {pendingAttachments.length === 1 ? "it" : "them"} after your review.</span>}
+        </div>
+      )}
       <div className="flex items-end gap-1.5 sm:gap-2">
         <label className="btn-quiet shrink-0 min-h-[48px] cursor-pointer !px-2.5 sm:!px-3" aria-label="Attach a screenshot for Sam">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.5 8.7" /></svg>
                     <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
-            onChange={(e) => { void handleFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
+            onChange={(e) => { stageFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
         </label>
         <label className="sr-only" htmlFor={id}>Talk to Sam</label>
         <textarea id={id} ref={id === "talk-sam" ? composerRef : undefined} rows={1} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
           onFocus={() => { setComposerFocus(true); callSamBack(); }} onBlur={() => setComposerFocus(false)}
-          onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); void handleFiles(fs); } }}
+          onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); stageFiles(fs); } }}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendTalk(e); }}
           placeholder={placeholder}
           className="field composer-input flex-1 resize-none max-h-[140px] min-h-[48px] !py-2 !px-2.5 sm:!px-4 !text-[14px] sm:!text-[15px] !leading-[1.4]" />
@@ -702,10 +795,21 @@ ${callback}` }];
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
           <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
-          <div className="ml-auto lg:hidden">
-            <button type="button" className="btn-quiet !px-3" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}>
-              {theme === "light" ? "Dark" : "Light"}
+          <div className="ml-auto lg:hidden relative">
+            <button type="button" className="btn-quiet !px-3" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}>
+              Preferences
             </button>
+            {prefsOpen && (
+              <div role="dialog" aria-label="Preferences" className="absolute right-0 top-full mt-1 z-30 w-[220px] border border-hairline bg-surface rounded-[20px] p-3 space-y-2 scene-enter">
+                <p className="journal-margin">Preferences</p>
+                <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
+                  className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
+                  <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
+                </button>
+                <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device.</p>
+                <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -747,6 +851,13 @@ ${callback}` }];
 
           {scene === "sit" && arrived && (
             <>
+              {cases[0] && openLoopDismissed !== cases[0].id && (
+                <div aria-label="Still open" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-secondary scene-enter">
+                  <span><span className="journal-margin mr-2">Still open</span>{cases[0].label}. Did you send the reply?</span>
+                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => openCase(cases[0])}>Open case</button>
+                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => setOpenLoopDismissed(cases[0].id)}>Not now</button>
+                </div>
+              )}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
               <div className="mt-auto pt-2">{talkComposer("talk-sam", "Message Sam...")}</div>
             </>
@@ -836,6 +947,7 @@ ${callback}` }];
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="eyebrow">On the desk · {report.label}</p>
                   <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
+                  {!evidenceOpen && <button type="button" className="btn-quiet !py-1 hidden xl:inline-flex" onClick={() => setEvidenceOpen(true)}>Evidence</button>}
                 </div>
                 {pinned && (
                   <div className="mt-3 border border-hairline bg-paper rounded-[20px] px-3.5 py-2.5" aria-label="Pinned thread">
@@ -860,6 +972,11 @@ ${callback}` }];
                     onOpenCaseFile={(fileId) => { setDrawerFileId(fileId); setDrawerOpen(true); }} />
                 </div>
                 <p className="font-serif italic text-[14px] text-ink-secondary mt-3">A read, not a verdict.</p>
+              </div>
+              <div aria-label="Next with Sam" className="flex flex-wrap gap-1.5">
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("inspect")}>Inspect phrasing</button>
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft reply</button>
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare earlier note</button>
               </div>
               {talkComposer("talk-sam-report", "Ask about this thread: draft a reply, what if I say X, check page 2...")}
             </section>
@@ -960,7 +1077,10 @@ ${callback}` }];
                   {people.map((p) => (
                     <article key={p.name} className="border border-hairline bg-paper rounded-[24px] p-4">
                       <p className="font-serif text-[19px] leading-tight">{p.name}</p>
-                      <p className="journal-margin mt-1">mentioned {p.mentions} {p.mentions === 1 ? "time" : "times"} · source: you</p>
+                      <p className="journal-margin mt-1">mentioned {p.mentions} {p.mentions === 1 ? "time" : "times"} · source: {p.source || "you"}</p>
+                      {p.sourceCaseId && cases.some((c) => c.id === p.sourceCaseId) && (
+                        <button type="button" className="btn-quiet !px-0 !py-1" onClick={() => { const c = cases.find((x) => x.id === p.sourceCaseId); if (c) openCase(c); }}>Open source case</button>
+                      )}
                       {p.note && <p className="font-serif italic text-[14.5px] text-ink-secondary leading-snug mt-1.5">{p.note}</p>}
                       {p.mentions >= 2 && <p className="text-[13px] font-serif mt-1.5">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
                       <button type="button" className="btn-quiet !px-0 !py-1 mt-1" aria-label={`Forget ${p.name}`}
@@ -974,7 +1094,10 @@ ${callback}` }];
                     <li key={p.name} className="journal-entry flex gap-3 items-start px-1 sm:px-2 py-3.5">
                       <div className="flex-1 min-w-0">
                         <p className="font-serif text-[19px] leading-tight">{p.name}</p>
-                        <p className="journal-margin mt-0.5">mentioned {p.mentions} {p.mentions === 1 ? "time" : "times"}</p>
+                        <p className="journal-margin mt-0.5">mentioned {p.mentions} {p.mentions === 1 ? "time" : "times"} · source: {p.source || "you"}</p>
+                        {p.sourceCaseId && cases.some((c) => c.id === p.sourceCaseId) && (
+                          <button type="button" className="btn-quiet !px-0 !py-1" onClick={() => { const c = cases.find((x) => x.id === p.sourceCaseId); if (c) openCase(c); }}>Open source case</button>
+                        )}
                         {p.note && <p className="font-serif italic text-[15px] text-ink-secondary leading-snug mt-1">{p.note}</p>}
                         {p.mentions >= 2 && <p className="text-[13px] font-serif mt-1">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
                       </div>
@@ -992,7 +1115,7 @@ ${callback}` }];
                   <input value={personNote} onChange={(e) => setPersonNote(e.target.value)} placeholder="One true line" className="field mt-1" />
                 </label>
                 <button type="button" className="btn-primary min-h-[50px]" disabled={!personName.trim()}
-                  onClick={() => { rememberPerson(personName, personNote); setPersonName(""); setPersonNote(""); }}>
+                  onClick={() => { rememberPerson(personName, personNote, "You told Sam"); setPersonName(""); setPersonNote(""); }}>
                   Write it down
                 </button>
               </div>
@@ -1005,6 +1128,56 @@ ${callback}` }];
       </div>
 
       </div>
+      {scene === "report" && report && evidenceOpen && (
+        <aside aria-label="Evidence drawer" data-evidence-drawer="open"
+          className="hidden xl:block shrink-0 sticky top-0 h-[100dvh] w-[340px] overflow-y-auto border-l border-hairline bg-surface/60 px-4 py-4 scene-enter">
+          <div className="flex items-center gap-2">
+            <p className="eyebrow">Evidence</p>
+            <button type="button" className="btn-quiet !p-2 ml-auto" aria-label="Close evidence drawer" onClick={() => setEvidenceOpen(false)}>×</button>
+          </div>
+          <p className="font-serif font-semibold text-[18px] leading-tight mt-1">{report.label}</p>
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            <span className="source-chip">Source: {pinned?.label || report.label}</span>
+            <span className="status-pill">{report.local ? "Local read" : report.offline ? "Offline read" : "Live read"}</span>
+          </div>
+          {pinned && pinned.thumbs.length > 0 && (
+            <div className="flex gap-2 mt-3">{pinned.thumbs.map((src, i) => (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img key={i} src={src} alt={`Screenshot ${i + 1} you dropped`} className="h-20 w-auto rounded-[12px] border border-hairline object-cover" />
+            ))}</div>
+          )}
+          <section aria-label="Baseline in evidence drawer" className="mt-4 border border-hairline bg-paper rounded-[20px] px-3.5 py-3">
+            <p className="journal-margin">Baseline</p>
+            <p className="text-[13px] leading-relaxed text-ink-secondary mt-1">
+              {report.read.baseline.sufficient ? report.read.baseline.traits.join(" ") : "Thin ground. No baseline invented from a short thread."}
+            </p>
+            {report.read.baseline.caution && <p className="text-[12.5px] leading-relaxed text-ink-muted mt-1">{report.read.baseline.caution}</p>}
+          </section>
+          <section aria-label="Quoted clues" className="mt-4 space-y-2">
+            <p className="journal-margin">Quoted lines · labels, never percentages</p>
+            {report.read.clues.map((clue) => (
+              <button key={clue.id} type="button" onClick={() => { setHighlighted([clue.id]); setActiveClue(clue.id); }}
+                aria-pressed={activeClue === clue.id}
+                className={`w-full text-left border rounded-[20px] p-3.5 ${activeClue === clue.id ? "border-accent bg-accent-tint" : "border-hairline bg-paper hover:border-ink-muted"}`}>
+                <span className="flex flex-wrap gap-1.5 mb-1.5">
+                  <span className="status-pill">{clue.signal_type.replace("_", " ")}</span>
+                  <span className="status-pill">{clue.confidence}</span>
+                  {clue.is_guess && <span className="status-pill">guess</span>}
+                </span>
+                <span className="block font-serif text-[15.5px] leading-snug border-l border-accent pl-3">&ldquo;{clue.quote}&rdquo;</span>
+                <span className="block text-[12.5px] leading-relaxed text-ink-secondary mt-1.5">{clue.why_it_matters}</span>
+              </button>
+            ))}
+          </section>
+          {report.read.next_move.options[0] && (
+            <section aria-label="One calm question" className="mt-4 border border-hairline bg-paper rounded-[20px] px-3.5 py-3">
+              <p className="journal-margin">One calm question</p>
+              <p className="font-serif text-[15.5px] leading-snug mt-1">{report.read.next_move.options[0].text}</p>
+            </section>
+          )}
+          <p className="font-serif italic text-[13.5px] text-ink-secondary mt-4">A read, not a verdict.</p>
+        </aside>
+      )}
       {/* Local movement audit only: open /?movements=1. Not a product surface. */}
       {showMovements && (
         <section aria-label="Sam movement audit" className="max-w-[1440px] mx-auto px-3 sm:px-4 pb-32 lg:pb-10">
