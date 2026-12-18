@@ -152,6 +152,20 @@ export function ReadDossier({
         )}
       </section>
 
+      {/* Baseline: how they normally write, or the thin-ground warning */}
+      <section aria-label="Baseline" className="border border-hairline bg-paper rounded-[20px] px-4 py-3">
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">Baseline</p>
+        {read.baseline.traits.length > 0 ? (
+          <ul className="mt-1.5 space-y-1 text-[13.5px] leading-relaxed text-ink-secondary">
+            {read.baseline.traits.map((t) => <li key={t}>/ {t}</li>)}
+          </ul>
+        ) : (
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-secondary">
+            No baseline yet. This sample is too short to say how they normally write, so Sam will not invent one.
+          </p>
+        )}
+      </section>
+
       {/* Crisp 3-Tab Archival Ledger */}
       <div>
         <div

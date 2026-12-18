@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CANON_SAMPLES } from "@/lib/canon";
 import type { SamReadResponse } from "@/lib/validate-read";
-import { OFFLINE_SAMPLE_MAP, pickEarnedCaseFile, type CaseFileNote } from "@/lib/red-ink-markup";
+import { pickEarnedCaseFile, type CaseFileNote } from "@/lib/red-ink-markup";
 import { ReadDossier } from "./ReadDossier";
+import { localRead, followUpReply } from "@/lib/local-read";
+import { extractFiles } from "@/lib/extract-files";
 import { CaseDrawer } from "./CaseDrawer";
 import { SamMark, SAM_STATES, type SamState } from "./SamMark";
 
@@ -12,55 +13,18 @@ import { SamMark, SAM_STATES, type SamState } from "./SamMark";
    evidence kept beside the conversation. He speaks first; reading a
    thread is one of his tricks, not the product. */
 
-const ROUNDS = [
-  {
-    id: "rohan", sampleId: "rohan-bike", audio: "/audio/sam-blind-01.mp3",
-    prompt: "One line here is a bluff. Tap it.",
-    lines: [
-      { id: "r1", who: "Rohan", text: "Price is fixed at 85k. Already getting a lot of interest." },
-      { id: "r2", who: "You", text: "Got it, 85 is above my budget. Good luck with the other buyers." },
-      { id: "r3", who: "Rohan", text: "Wait, how fast can you come see it? If you close today I can do 78k." },
-    ],
-    answer: "r3", innocent: "Nothing here is a bluff",
-    verdict: "His fixed price dropped 7k the second you walked away. The urgency was his, not the market's.",
-    alts: ["He needs cash tonight and one fast buyer beats five flaky ones.", "He priced high expecting to be negotiated down."],
-    confidence: "Medium confidence, two quotes",
-  },
-  {
-    id: "arjun", sampleId: "arjun-short", audio: "/audio/sam-blind-02.mp3",
-    prompt: "Which line proves he is avoiding you?",
-    lines: [
-      { id: "a1", who: "You", text: "Are we still on for Saturday?" },
-      { id: "a2", who: "Arjun", text: "Yeah sure, maybe. Depends on work." },
-    ],
-    answer: "innocent", innocent: "Neither line proves avoidance",
-    verdict: "Six words prove nothing. Most people read avoidance into maybe because they were already anxious.",
-    alts: ["His work shift is genuinely unpredictable.", "He replied quickly between tasks and kept it short."],
-    confidence: "Low confidence, thin ground",
-  },
-  {
-    id: "kabir", sampleId: "kabir-interview", audio: "/audio/sam-blind-03.mp3",
-    prompt: "Tap the line where his story widens.",
-    lines: [
-      { id: "k1", who: "Kabir", text: "Honestly fintech is my passion. I have wanted to build in payments for years." },
-      { id: "k2", who: "You", text: "Your resume shows three years in edtech and five edtech applications last month." },
-      { id: "k3", who: "Kabir", text: "Right, well, my real focus is high-growth consumer products wherever the momentum is." },
-    ],
-    answer: "k3", innocent: "His story stays consistent",
-    verdict: "When the resume contradicted passion, the claim widened to wherever the momentum is. Watch the widening.",
-    alts: ["He is a career switcher refining his pitch under pressure.", "Standard interview nerves, reaching for a safer answer."],
-    confidence: "Medium confidence, two quotes",
-  },
-];
 
 type Scene = "sit" | "thread" | "review" | "report" | "brief" | "notebook" | "draft";
 type Tab = "today" | "sam" | "people" | "notebook";
 type Turn = { id: number; kind: "sam" | "user"; text: string };
-type Report = { read: SamReadResponse; offline: boolean; note: CaseFileNote | null; label: string };
+type Report = { read: SamReadResponse; offline: boolean; note: CaseFileNote | null; label: string; local?: boolean };
+type Pinned = { label: string; transcript: string; pages: string[]; thumbs: string[] };
 type Person = { name: string; note: string; mentions: number };
+type CaseItem = { id: string; label: string; when: number; report: Report; pinned: Pinned | null; turns: Turn[] };
 
 const PEOPLE_KEY = "doksim-sam-notebook-v1";
 const FILES_KEY = "doksim_mono_state_v5";
+const CASES_KEY = "doksim-cases-v1";
 /* Opening turns own ids 1 and 2, so the memory callback can find its bubble. */
 let nextId = 3;
 const tid = () => nextId++;
@@ -165,10 +129,8 @@ export function DoksimApp() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [scene, setScene] = useState<Scene>("sit");
   const [tab, setTab] = useState<Tab>("today");
-  const [todayLine, setTodayLine] = useState("");
   const [turns, setTurns] = useState<Turn[]>([
-    { id: 1, kind: "sam", text: "Sit down. Leave the door ajar if you prefer. I am Sam. I notice what everyone else skimmed." },
-    { id: 2, kind: "sam", text: "So, what brought you in? Someone's words bothering you, the kind you keep rereading? A call coming you want to walk into ready? A message you need to write but cannot land? Or you do not trust me yet? Fair. Say watch me work, and I will show you." },
+    { id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." },
   ]);
   /* The opening stays behind a quiet skeleton until the notebook has been
      checked, so Sam never greets a returning visitor as a stranger. */
@@ -177,11 +139,6 @@ export function DoksimApp() {
   const [talk, setTalk] = useState("");
   const [composerFocus, setComposerFocus] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState("");
-  const [voiceOpen, setVoiceOpen] = useState(false);
-  const [voiceStatus, setVoiceStatus] = useState("One moment. Let me see if my voice is in today.");
-  const [blindOpen, setBlindOpen] = useState(false);
-  const [blindIdx, setBlindIdx] = useState(0);
-  const [picks, setPicks] = useState<Record<string, string>>({});
   const [playing, setPlaying] = useState(false);
   const [noticing, setNoticing] = useState(false);
   /* One-shot movements tied to real events: waking on arrival,
@@ -228,16 +185,7 @@ export function DoksimApp() {
   }, []);
   const [showMovements, setShowMovements] = useState(false);
   /* Sam perks up only when Sam actually marks something:
-     a blind-round line picked, or a read landing on the desk. */
-  const perkUp = useCallback(() => {
-    if (presenceRef.current !== "present") return;
-    setMoment(null);
-    if (momentTimer.current) window.clearTimeout(momentTimer.current);
-    setNoticing(true);
-    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
-    /* Milestone clip runs 5s; never cut it mid-movement. */
-    noticeTimer.current = window.setTimeout(() => setNoticing(false), 5000);
-  }, []);
+     a read landing on the desk. */
   const momentRef = useRef(moment);
   momentRef.current = moment;
   const noticingRef = useRef(noticing);
@@ -300,12 +248,19 @@ export function DoksimApp() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [isReading, setIsReading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [pinned, setPinned] = useState<Pinned | null>(null);
+  const [extracting, setExtracting] = useState("");
+  const [dragOver, setDragOver] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
   const [highlighted, setHighlighted] = useState<string[]>([]);
   const [activeClue, setActiveClue] = useState<string | null>(null);
 
   const [unlockedFiles, setUnlockedFiles] = useState<string[]>(["collins-street"]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [cases, setCases] = useState<CaseItem[]>([]);
+  const [activeCaseId, setActiveCaseId] = useState<string | null>(null);
   const [drawerFileId, setDrawerFileId] = useState<string | null>(null);
 
   useArrivalEffect(() => {
@@ -314,7 +269,6 @@ export function DoksimApp() {
     arrivalDone.current = true;
     const t = document.documentElement.getAttribute("data-theme");
     if (t === "dark" || t === "light") setTheme(t);
-    setTodayLine(new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }));
     let loadedPeople: Person[] = [];
     try {
       const raw = window.localStorage.getItem(FILES_KEY);
@@ -329,12 +283,15 @@ export function DoksimApp() {
       }
     } catch { /* fresh office is fine */ }
     if (loadedPeople.length) setPeople(loadedPeople);
+    try { const rawCases = window.localStorage.getItem(CASES_KEY); if (rawCases) { const parsed = JSON.parse(rawCases) as CaseItem[]; if (Array.isArray(parsed)) setCases(parsed.filter((c) => c && c.id && c.report)); } } catch { /* no cases yet */ }
     const callback = memoryCallback(loadedPeople);
     if (callback) {
       setTurns((prev) => {
         /* Only onto the untouched opening, and never twice. */
-        if (prev.length !== 2 || prev[0].text.includes("Before we start.")) return prev;
-        return [{ ...prev[0], text: `${prev[0].text}\n\n${callback}` }, prev[1]];
+        if (prev.length !== 1 || prev[0].text.includes("Before we start.")) return prev;
+        return [{ ...prev[0], text: `${prev[0].text}
+
+${callback}` }];
       });
     }
     setArrived(true);
@@ -354,7 +311,7 @@ export function DoksimApp() {
   const busyRef = useRef(false);
   busyRef.current = playing || isReading || Boolean(moment) || noticing ||
     composerFocus || Boolean(talk.trim()) || Boolean(composer.trim()) ||
-    scene === "review" || drawerOpen || blindOpen;
+    scene === "review" || drawerOpen;
   useEffect(() => {
     if (new URLSearchParams(window.location.search).has("away")) setPresence("away");
     /* 25s counts only continuous present-and-idle time: arrival,
@@ -416,71 +373,20 @@ export function DoksimApp() {
     stopMouth();
     setPlaying(false);
   }, [stopMouth]);
-  const playClip = useCallback((src: string) => {
-    stopAudio();
-    const audio = new Audio(src);
-    audioRef.current = audio;
-    /* Mouth opens on real voiced amplitude, closes on pauses.
-       Hysteresis stops flicker between syllables. */
-    try {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new Ctx();
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      ctx.createMediaElementSource(audio).connect(analyser);
-      analyser.connect(ctx.destination);
-      const data = new Uint8Array(analyser.fftSize);
-      let open = false;
-      const tick = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
-        const rms = Math.sqrt(sum / data.length);
-        const next = open ? rms > 0.035 : rms > 0.07;
-        if (next !== open) {
-          open = next;
-          window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open } }));
-        }
-        mouthRaf.current = requestAnimationFrame(tick);
-      };
-      audio.onplay = () => { setPlaying(true); ctx.resume().catch(() => {}); tick(); };
-    } catch {
-      audio.onplay = () => setPlaying(true);
-    }
-    audio.onended = () => { stopMouth(); setPlaying(false); };
-    audio.onpause = () => { stopMouth(); setPlaying(false); };
-    /* A voice clip that errors or stalls must not leave Sam on
-       the speaking plate with a frozen mouth. */
-    audio.onerror = () => { if (audioRef.current === audio) stopAudio(); };
-    let lastAudioTime = -1;
-    let lastAudioProgress = Date.now();
-    if (audioWatchdog.current) window.clearInterval(audioWatchdog.current);
-    audioWatchdog.current = window.setInterval(() => {
-      if (audioRef.current !== audio) return;
-      if (audio.paused || audio.ended) { lastAudioProgress = Date.now(); return; }
-      if (Math.abs(audio.currentTime - lastAudioTime) > 0.01) {
-        lastAudioTime = audio.currentTime;
-        lastAudioProgress = Date.now();
-      } else if (Date.now() - lastAudioProgress > 4000) {
-        stopAudio();
-      }
-    }, 1000);
-    audio.play().catch(() => setPlaying(false));
-  }, [stopAudio, stopMouth]);
   useEffect(() => () => stopAudio(), [stopAudio]);
 
   /* The honest gate stays: /api/voice-session decides, Sam just
      says the answer in his own words. No server talk on the page. */
   const checkVoice = useCallback(async () => {
-    setVoiceStatus("One moment. Let me see if my voice is in today.");
+    setVoiceNotice("One moment. Let me see if my voice is in today.");
     try {
       const res = await fetch("/api/voice-session", { method: "POST" });
       const data = (await res.json()) as { ready?: boolean };
-      setVoiceStatus(data.ready
+      setVoiceNotice(data.ready
         ? "My voice is in today. Say it out loud and I will listen."
-        : "Not yet, and I will not fake it. For now you type and I read. Hear Sam plays my recorded opening.");
+        : "Not yet, and I will not fake it. For now you type and I read.");
     } catch {
-      setVoiceStatus("Not yet, and I will not fake it. For now you type and I read. Hear Sam plays my recorded opening.");
+      setVoiceNotice("Not yet, and I will not fake it. For now you type and I read.");
     }
   }, []);
   const toggleTheme = () => {
@@ -508,29 +414,6 @@ export function DoksimApp() {
     if (next === "sam") window.setTimeout(() => composerRef.current?.focus(), 60);
   };
 
-  const chooseThread = () => {
-    say("Someone's words are bothering me.", "Then slide them across the desk. Exactly as they arrived, no tidying. I read words, not reputations, and nothing leaves this room until you have reviewed every line.");
-    setTab("sam"); goScene("thread");
-  };
-  const chooseTalk = () => {
-    say("Talk it through.", "Good. No forms. Tell me who, and what keeps nagging at you. One honest line is enough to start, and I will ask the next question.");
-    setTab("sam"); goScene("sit");
-    window.setTimeout(() => composerRef.current?.focus(), 60);
-  };
-  const chooseDraft = () => {
-    say("Draft it with me.", "Then we write it together. Tell me who it is for and the one true thing you need to say. I will lay out three tones. You approve, you send. I never send anything.");
-    setTab("sam"); goScene("draft");
-  };
-  const chooseBrief = () => {
-    say("Brief me before a call.", "Good instinct. Two lines is all I need: who you are facing, and what feels off. I deal the cards, you keep the call.");
-    setTab("sam"); goScene("brief");
-  };
-  const chooseWatch = () => {
-    say("Watch you work first.", "Sceptic. My favourite kind of visitor. Three threads, one bluff hiding in plain sight. Tap the line. I will show my working either way.");
-    setBlindOpen(true);
-    setTab("sam"); goScene("sit");
-  };
-
   const sendTalk = (e: React.FormEvent) => {
     e.preventDefault();
     const text = talk.trim();
@@ -544,12 +427,16 @@ export function DoksimApp() {
       goScene("review");
       return;
     }
+    if (pinned && report && scene === "report" && !/watch you work|brief me|notebook/i.test(text)) {
+      say(text, followUpReply(text, pinned.transcript, report.read, pinned.pages));
+      return;
+    }
     if (/\b(bye|goodbye|see you|good night|gtg)\b/i.test(text)) showMoment("goodbye", 5000);
-    if (/watch you work|show me how you work|prove it/i.test(text)) { say(text, "Sceptic. My favourite kind of visitor. Three threads, one bluff hiding in plain sight. Tap the line. I will show my working either way."); setBlindOpen(true); return; }
+    if (/watch you work|show me how you work|prove it/i.test(text)) { say(text, "Then give me real words, not a performance. Paste the thread, drop the screenshot, and judge the working."); return; }
     if (/brief me|before (a|the) call|meeting coming|interview coming/i.test(text)) { say(text, "Good instinct. Two lines is all I need: who you are facing, and what feels off. I deal the cards, you keep the call."); goScene("brief"); return; }
     if (/draft|write (a|the) message|help me reply/i.test(text)) { say(text, "Then we write it together. Tell me who it is for and the one true thing you need to say. You approve, you send. I never send anything."); goScene("draft"); return; }
     if (/notebook|who do you remember|people you remember/i.test(text)) { say(text, people.length ? "Open it. Everyone there came from your own words, and you can forget anyone in one tap." : "Blank page so far. I invent no one. Mention someone twice and I will start noticing with you."); goScene("notebook"); return; }
-    if (/talk to you|voice|call you|speak to you/i.test(text)) { say(text, "I would like that too. Real voice only, no robot reading my lines. Look up by my chair, I will tell you plainly if it is in today."); setVoiceOpen(true); void checkVoice(); return; }
+    if (/talk to you|voice|call you|speak to you/i.test(text)) { say(text, "I would like that too. Real voice only, no robot reading my lines. Look up by my chair, I will tell you plainly if it is in today."); void checkVoice(); return; }
     say(text, samReply(text, people));
   };
 
@@ -620,19 +507,37 @@ export function DoksimApp() {
     const kept = reviewLines.filter((l) => l.keep).map((l) => l.text).join("\n").trim();
     return mask ? maskNames(kept, targetName) : kept;
   };
-  const openReport = (rep: Report, samLine: string) => {
+  const openReport = (rep: Report, samLine: string, pinnedOverride?: Pinned | null) => {
     showMoment("milestone", 5000);
     setReport(rep);
+    const item: CaseItem = { id: `case-${Date.now()}`, label: rep.label, when: Date.now(), report: rep, pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, thumbs: [] } : null, turns: [] };
+    setActiveCaseId(item.id);
+    setCases((prev) => { const next = [item, ...prev].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
     say("What do you see, Sam?", samLine);
     goScene("report");
   };
-  const showSample = (sampleId: string) => {
-    const found = CANON_SAMPLES.find((s) => s.id === sampleId) || CANON_SAMPLES[0];
-    const read = OFFLINE_SAMPLE_MAP[found.id] || OFFLINE_SAMPLE_MAP["rohan-bike"];
-    const note = pickEarnedCaseFile(read, found.contextType, false);
-    unlockFile(note.id);
-    openReport({ read, offline: true, note, label: found.label },
-      "A thread from my drawer, read in full. Every claim points at exact words. Flip to the innocent view before you judge anyone, including me.");
+  const handleFiles = async (files: File[]) => {
+    if (!files.length || extracting) return;
+    callSamBack();
+    setExtracting("Sam is looking at what you dropped...");
+    setNotice("");
+    const thumbs = files.filter((f) => f.type.startsWith("image/")).slice(0, 3).map((f) => URL.createObjectURL(f));
+    try {
+      const { results, errors } = await extractFiles(files, setExtracting);
+      if (!results.length) {
+        setNotice(errors.join(" ") || "Sam could not read that. Paste the text and he reads it properly.");
+        say("Here, look at this.", errors[0] || "I could not read clear words in that, and I will not pretend otherwise. Paste the text and I read it properly.");
+        return;
+      }
+      const text = results.map((r) => r.text).join("\n");
+      const label = results.map((r) => r.name).join(", ");
+      setPinned({ label, transcript: text, pages: results.flatMap((r) => r.pages), thumbs });
+      setComposer(text);
+      setReviewLines(text.split("\n").filter((l) => l.trim()).map((l) => ({ text: l, keep: true })));
+      say(`Here, read this. (${label})`,
+        `Got it. I pulled the words out on your device, nothing left it. Review every line, strike what I should not see, then I read.${errors.length ? " " + errors.join(" ") : ""}`);
+      goScene("review");
+    } finally { setExtracting(""); }
   };
   const submitRead = async () => {
     const transcript = reviewedText();
@@ -649,24 +554,89 @@ export function DoksimApp() {
       });
       const data = (await res.json()) as { read?: SamReadResponse; message?: string };
       if (!res.ok || !data.read) {
-        setNotice(data.message && /not connected|GROQ|environment/i.test(data.message)
-          ? "My reading desk is not connected on this preview yet, so I will not fake a read. Your reviewed words are untouched. Ask me to show a sample from the drawer instead."
-          : "That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
+        if (data.message && /not connected|GROQ|environment/i.test(data.message)) {
+          const read = localRead(transcript, contextType);
+          const localPinned: Pinned = pinned && pinned.transcript.includes(transcript.slice(0, 40)) ? pinned
+            : { label: targetName && !mask ? targetName : "Pasted thread", transcript, pages: [transcript], thumbs: pinned?.thumbs || [] };
+          setPinned(localPinned);
+          openReport({ read, offline: false, local: true, note: null, label: targetName && !mask ? targetName : "Pasted thread" },
+            "My live desk is not connected yet, so this read was made locally on your device and labelled as such. Quotes are exact, inferences are guesses with ordinary explanations beside them. Ask me about it below, or ask me to draft the reply.", localPinned);
+        } else {
+          setNotice("That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
+        }
       } else {
         const note = pickEarnedCaseFile(data.read, contextType, Boolean(userHunch.trim()));
         unlockFile(note.id);
         if (targetName.trim() && !mask) rememberPerson(targetName, "Thread read in the office.");
         setComposer("");
+        const livePinned: Pinned = { label: targetName && !mask ? targetName : "Pasted thread", transcript, pages: pinned?.pages?.length ? pinned.pages : [transcript], thumbs: pinned?.thumbs || [] };
+        setPinned(livePinned);
         openReport({ read: data.read, offline: false, note, label: targetName && !mask ? targetName : "Pasted thread" },
-          "Here is what the words support, and what they do not. Wants, what remains unclear, the ordinary explanations beside every dark one, and one calm question for your next move. The call stays yours.");
+          "Here is what the words support, and what they do not. Wants, what remains unclear, the ordinary explanations beside every dark one, and one calm question for your next move. The call stays yours.", livePinned);
       }
     } catch {
       setNotice("That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
     } finally { setIsReading(false); }
   };
 
-  const r = ROUNDS[blindIdx];
-  const pick = picks[r.id] || null;
+  const newConversation = () => {
+    setActiveCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
+    setTurns([{ id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." }]);
+    setTab("today"); goScene("sit"); setMobileNav(false);
+    window.setTimeout(() => composerRef.current?.focus(), 60);
+  };
+  const openCase = (item: CaseItem) => {
+    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned);
+    if (item.turns?.length) setTurns(item.turns);
+    setMobileNav(false); goScene("report");
+  };
+  const sidebarBody = (collapsed: boolean) => (
+    <div className="flex flex-col gap-1 h-full min-h-0">
+      <div className={`flex items-center gap-2 px-2 pt-1 pb-3 ${collapsed ? "justify-center" : ""}`}>
+        {!collapsed && <span className="font-serif font-bold text-[19px] tracking-tight">Doksim</span>}
+        <button type="button" className="btn-quiet !p-2 ml-auto" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          onClick={() => { setSidebarOpen(!sidebarOpen); setMobileNav(false); }}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="M9.5 4v16" /></svg>
+        </button>
+      </div>
+      <button type="button" onClick={newConversation} aria-label="New conversation"
+        className={`flex items-center gap-2.5 rounded-full border border-hairline bg-surface px-3.5 py-2.5 text-[13.5px] font-semibold hover:border-accent ${collapsed ? "justify-center !px-2" : ""}`}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        {!collapsed && "New conversation"}
+      </button>
+      {!collapsed && <p className="journal-margin px-2 pt-4 pb-1">Conversations</p>}
+      <nav aria-label="Conversations and cases" className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
+        {cases.length === 0 && !collapsed && <p className="px-2 py-2 text-[12.5px] text-ink-muted leading-snug">No cases yet. Drop a conversation and it will live here.</p>}
+        {cases.map((item) => (
+          <button key={item.id} type="button" onClick={() => openCase(item)} title={item.label}
+            aria-current={activeCaseId === item.id ? "true" : undefined}
+            className={`w-full text-left rounded-[16px] px-3 py-2.5 ${activeCaseId === item.id ? "bg-accent-tint" : "hover:bg-surface-muted"} ${collapsed ? "flex justify-center !px-2" : ""}`}>
+            {collapsed ? <span aria-hidden="true" className="w-2 h-2 rounded-full bg-accent inline-block" /> : <>
+              <span className="block text-[13.5px] font-medium truncate">{item.label}</span>
+              <span className="block text-[11px] text-ink-muted mt-0.5">{new Date(item.when).toLocaleDateString(undefined, { day: "numeric", month: "short" })} · case</span>
+            </>}
+          </button>
+        ))}
+      </nav>
+      <div className="border-t border-hairline pt-2 space-y-0.5">
+        <button type="button" aria-label="Notebook" onClick={() => { setTab("notebook"); goScene("notebook"); setMobileNav(false); }}
+          className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2z" /><path d="M5 18a2 2 0 0 1 2-2h12" /></svg>
+          {!collapsed && <>Notebook{people.length > 0 && <span className="ml-auto text-[11px] text-ink-muted">{people.length}</span>}</>}
+        </button>
+        <button type="button" aria-label="People Sam remembers" onClick={() => { setTab("people"); goScene("notebook"); setMobileNav(false); }}
+          className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2" /><path d="M3.5 20c.6-3.2 2.7-5 5.5-5s4.9 1.8 5.5 5M16 5.5a3.2 3.2 0 0 1 0 5.6M17.5 15.4c1.7.7 2.7 2.2 3 4.6" /></svg>
+          {!collapsed && "People"}
+        </button>
+        <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
+          className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" /></svg>
+          {!collapsed && (theme === "light" ? "Dark theme" : "Light theme")}
+        </button>
+      </div>
+    </div>
+  );
   /* Honest presence: each state is a real event, never decoration. */
   const samState: SamState = presence !== "present" ? presence
     : playing ? "speaking"
@@ -676,99 +646,63 @@ export function DoksimApp() {
     : (composerFocus || talk.trim() || composer.trim()) ? "listening"
     : scene === "review" ? "waiting"
     : arrival;
-  /* The open loop comes from the notebook only. Empty notebook, no loop
-     invented, and Sam says so plainly. */
-  const loopPerson = people.length
-    ? people.reduce((best, p) => ((p.mentions || 0) > (best.mentions || 0) ? p : best), people[0])
-    : null;
-
-  const blindCard = (
-    <section aria-label="Watch Sam work" className="border border-hairline bg-surface rounded-[30px] shadow-[var(--shadow-soft)] overflow-hidden scene-enter">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-hairline">
-        <span className="eyebrow">Sam showing off · {blindIdx + 1} of 3</span>
-        <button type="button" className="btn-quiet !py-1 whitespace-nowrap" onClick={() => (playing ? stopAudio() : playClip(r.audio))}>
-          {playing ? "Pause" : "Hear this round"}
-        </button>
-      </div>
-      <p className="px-4 pt-3 font-serif text-[16px] font-semibold">{r.prompt}</p>
-      <div className="p-3 space-y-2" role="group" aria-label="Choose the line">
-        {r.lines.map((ln) => {
-          const picked = pick === ln.id;
-          const isAnswer = pick !== null && r.answer === ln.id;
-          return (
-            <button key={ln.id} type="button" disabled={pick !== null} onClick={() => { perkUp(); setPicks((p) => ({ ...p, [r.id]: ln.id })); }} aria-pressed={picked}
-              className={`soft-lift w-full text-left px-4 py-3 border rounded-[20px] transition-all duration-300 disabled:cursor-default ${
-                isAnswer ? "border-accent bg-accent-tint" : picked ? "border-border-strong bg-surface-muted" : "border-hairline bg-paper hover:border-ink-muted active:bg-surface-muted"}`}>
-              <span className="block text-[10px] font-semibold uppercase tracking-[0.1em] text-ink-muted">{ln.who}</span>
-              <span className="block mt-0.5 text-[13.5px] leading-snug">{ln.text}</span>
-              {pick !== null && (picked || isAnswer) && (
-                <span className="block mt-1 text-[10px] font-semibold uppercase tracking-[0.1em] text-accent">
-                  {picked && isAnswer ? "Your call, and Sam's" : picked ? "Your call" : "Sam's line"}
-                </span>
-              )}
-            </button>
-          );
-        })}
-        {pick === null && (
-          <button type="button" onClick={() => { perkUp(); setPicks((p) => ({ ...p, [r.id]: "innocent" })); }}
-            className="soft-lift w-full text-left px-4 py-3 border border-dashed border-hairline rounded-[20px] text-[13px] text-ink-secondary hover:border-ink-muted active:bg-surface-muted transition-all duration-300">
-            {r.innocent}
-          </button>
-        )}
-      </div>
-      {pick !== null && (
-        <div className="px-4 pb-4 scene-enter">
-          <p className="font-serif text-[14.5px] leading-relaxed">{pick === r.answer ? "Good eye. " : "Not quite. Watch again. "}{r.verdict}</p>
-          <p className="mt-1.5 text-[12.5px] text-ink-secondary">Ordinary explanations: {r.alts[0]} {r.alts[1]}</p>
-          <p className="mt-1 text-[12px] text-ink-muted">{r.confidence}. A read is a guess with evidence, not a verdict.</p>
-          <div className="flex flex-wrap gap-2 mt-3">
-            {blindIdx < ROUNDS.length - 1 ? (
-              <button type="button" className="btn-secondary !py-2 !text-[13px]" onClick={() => setBlindIdx(blindIdx + 1)}>Next thread</button>
-            ) : (
-              <button type="button" className="btn-primary !py-2 !text-[13px]" onClick={chooseThread}>Now show me yours</button>
-            )}
-            <button type="button" className="btn-quiet !py-2" onClick={() => showSample(r.sampleId)}>Full read of this thread</button>
-          </div>
-        </div>
-      )}
-    </section>
-  );
-
   const talkComposer = (id: string, placeholder: string) => (
-    <form onSubmit={sendTalk} className="composer-shell border border-hairline bg-surface p-1.5 sm:p-2">
+    <form onSubmit={sendTalk} aria-label="One bar: talk, paste a thread, drop screenshots or a PDF"
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => { e.preventDefault(); setDragOver(false); void handleFiles(Array.from(e.dataTransfer.files)); }}
+      className={`composer-shell sticky bottom-3 z-20 border bg-surface p-1.5 ${dragOver ? "border-accent" : "border-hairline"}`}>
       <div className="flex items-end gap-1.5 sm:gap-2">
         <label className="btn-quiet shrink-0 min-h-[48px] cursor-pointer !px-2.5 sm:!px-3" aria-label="Attach a screenshot for Sam">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.5 8.7" /></svg>
-          <span className="hidden sm:inline">Attach</span>
-          <input type="file" accept="image/*" className="sr-only" aria-label="Drop a screenshot for Sam"
-            onChange={(e) => { setShotName(e.target.files?.[0]?.name || ""); goScene("thread"); }} />
+                    <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
+            onChange={(e) => { void handleFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
         </label>
         <label className="sr-only" htmlFor={id}>Talk to Sam</label>
-        <textarea id={id} ref={id === "talk-sam" ? composerRef : undefined} rows={2} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
+        <textarea id={id} ref={id === "talk-sam" ? composerRef : undefined} rows={1} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
           onFocus={() => { setComposerFocus(true); callSamBack(); }} onBlur={() => setComposerFocus(false)}
+          onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); void handleFiles(fs); } }}
           onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendTalk(e); }}
           placeholder={placeholder}
-          className="field composer-input flex-1 resize-none max-h-[140px] min-h-[52px] !py-2 !px-2.5 sm:!px-4 !text-[14px] sm:!text-[15px] !leading-[1.4]" />
+          className="field composer-input flex-1 resize-none max-h-[140px] min-h-[48px] !py-2 !px-2.5 sm:!px-4 !text-[14px] sm:!text-[15px] !leading-[1.4]" />
         <button type="button" className="btn-quiet shrink-0 min-h-[48px] !px-2.5 sm:!px-3" aria-label="Talk to Sam by voice"
-          onClick={() => { setVoiceOpen(true); setVoiceNotice("Look up. Sam answered by his chair."); void checkVoice(); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+          onClick={() => { void checkVoice(); }}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
-          <span className="hidden sm:inline">Voice</span>
+                  </button>
+        <button type="submit" aria-label="Say it" className="btn-primary shrink-0 !p-0 w-[48px] h-[48px] !rounded-full">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
         </button>
-        <button type="submit" className="btn-primary shrink-0 min-h-[48px] !px-4 sm:!px-[22px]">Say it</button>
       </div>
-      <p className="composer-status px-2 pt-1 !text-[10px] sm:!text-[11px] !tracking-[0.01em] sm:!tracking-[0.06em]" role="status">
-        {voiceNotice || (samState === "away" ? "Sam stepped away. Type and he walks back in." : samState === "listening" ? "Sam is listening. Ctrl+Enter to send." : "Sam reads words you show him. Never faces, never minds.")}
-      </p>
+      {(extracting || voiceNotice || samState === "away") && (
+        <p className="composer-status px-2 pt-1" role="status">
+          {extracting || voiceNotice || "Sam stepped away. Type and he walks back in."}
+        </p>
+      )}
     </form>
   );
 
   return (
-    <div className="min-h-[100dvh] bg-paper text-ink">
-      <header className="sticky top-0 z-30 bg-paper/95 border-b border-hairline">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 h-11 sm:h-14 flex items-center gap-2.5">
-          <h1 className="font-serif font-bold text-[19px] tracking-tight">Doksim</h1>
-          <span className="hidden sm:inline text-[12.5px] text-ink-muted">Sam Bennett is in</span>
-          <div className="ml-auto flex items-center gap-2">
+    <div className="min-h-[100dvh] bg-paper text-ink lg:flex">
+      {/* Left sidebar: conversations, notebook, people. Main stays chat. */}
+      <aside aria-label="Sidebar" data-sidebar={sidebarOpen ? "open" : "collapsed"}
+        className={`hidden lg:block shrink-0 sticky top-0 h-[100dvh] border-r border-hairline bg-surface/60 px-3 py-3 transition-[width] duration-300 ${sidebarOpen ? "w-[264px]" : "w-[68px]"}`}>
+        {sidebarBody(!sidebarOpen)}
+      </aside>
+      {mobileNav && (
+        <div className="lg:hidden fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Menu">
+          <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/35 overlay-enter" onClick={() => setMobileNav(false)} />
+          <aside aria-label="Sidebar" className="absolute left-0 top-0 h-full w-[280px] max-w-[85vw] bg-surface border-r border-hairline px-3 py-3 drawer-enter shadow-[var(--shadow-lift)]">
+            {sidebarBody(false)}
+          </aside>
+        </div>
+      )}
+      <div className="flex-1 min-w-0">
+      <header className="sticky top-0 z-30 bg-paper/95">
+        <div className="max-w-[760px] mx-auto px-4 h-12 flex items-center gap-2">
+          <button type="button" className="btn-quiet !p-2 lg:hidden" aria-label="Open menu" onClick={() => setMobileNav(true)}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
+          <div className="ml-auto lg:hidden">
             <button type="button" className="btn-quiet !px-3" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}>
               {theme === "light" ? "Dark" : "Light"}
             </button>
@@ -776,69 +710,30 @@ export function DoksimApp() {
         </div>
       </header>
 
-      <div ref={mainRef} className="layout-shell max-w-[880px] mx-auto px-3 sm:px-5 pt-2.5 pb-5 lg:pt-4 lg:pb-6 grid gap-2.5 sm:gap-4 items-start">
-        {/* Sam beside you, not above you: one hero presence, compact
-            enough that his opening lines and the composer share the
-            first screen with him. No rail, no menu. */}
-        <section aria-label="Sam Bennett" className="zone-rail p-3 sm:p-5">
-          <div className="flex items-center gap-3.5 sm:gap-5">
-            <SamMark size={88} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
-            <div className="min-w-0">
-              <p className="font-serif font-semibold text-[21px] sm:text-[24px] leading-tight">Sam Bennett</p>
-              <p className="mt-0.5"><SamPresence state={samState} /></p>
-              <p className="font-serif text-[13px] sm:text-[14.5px] leading-snug sm:leading-relaxed text-ink-secondary mt-1.5 max-w-[560px]">
-                {loopPerson
-                  ? `One loop still open: ${loopPerson.name}. You never told me how it landed.`
-                  : "\u201cI notice what everyone else skimmed. I charge one true story. The call always stays yours.\u201d"}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2.5 sm:mt-3">
-            <button type="button" className="btn-secondary !py-2 !text-[13px]" onClick={() => (playing ? stopAudio() : playClip("/audio/sam-opening.mp3"))}>
-              {playing ? "Pause Sam" : "Hear Sam"}
-            </button>
-            <button type="button" className="btn-primary !py-2 !text-[13px]" aria-expanded={voiceOpen}
-              onClick={() => { setVoiceOpen(!voiceOpen); if (!voiceOpen) void checkVoice(); }}>
-              Talk to Sam
-            </button>
-            <span aria-hidden="true" className="hidden sm:block flex-1" />
-            <button type="button" className="btn-quiet !py-1 sm:!py-1.5" onClick={() => goScene("notebook")}>Notebook</button>
-            <button type="button" className="btn-quiet !py-1 sm:!py-1.5" onClick={() => { setDrawerFileId(null); setDrawerOpen(true); }}>Case drawer</button>
-          </div>
-          {voiceOpen && (
-            <p role="status" aria-label="Sam on talking out loud"
-              className="scene-enter font-serif text-[14px] leading-relaxed text-ink-secondary border-l-2 border-accent pl-3 mt-3">
-              {voiceStatus}
-            </p>
-          )}
+      <div ref={mainRef} className="max-w-[760px] mx-auto px-4 pt-6 pb-6 flex flex-col gap-5 min-h-[calc(100dvh-48px)]">
+        {/* Sam presence, centred like a bot home. No card, no doors. */}
+        <section aria-label="Sam Bennett" className="flex flex-col items-center text-center pt-2">
+          <SamMark size={104} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
+          <p className="font-serif font-semibold text-[22px] leading-tight mt-3">Sam Bennett</p>
+          <p className="mt-1"><SamPresence state={samState} /></p>
         </section>
 
-        <main aria-label="Conversation zone" className="zone-conversation min-w-0">
+        <main aria-label="Conversation with Sam" className="flex flex-col gap-4 flex-1 min-w-0 w-full">
           {/* Conversation is home. Until the notebook check lands, a quiet
               skeleton in the opening bubble's shape, never the wrong greeting. */}
           {!arrived ? (
-            <section aria-label="Conversation with Sam" aria-busy="true" className="min-h-[240px] sm:min-h-[190px]">
-              <div className="flex items-start">
-                <div aria-hidden="true" className="w-full max-w-[92%] sm:max-w-[85%] bg-surface border border-hairline rounded-[26px] rounded-tl-[12px] px-4 py-2.5 sm:py-3 shadow-[var(--shadow-soft)]">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-muted mb-2.5"><span aria-hidden="true" className="inline-block w-[6px] h-[6px] rounded-full bg-accent mr-1.5 align-middle" />Sam</p>
-                  <div className="space-y-2.5 animate-pulse">
-                    <div className="h-3.5 rounded-full bg-surface-muted w-[92%]" />
-                    <div className="h-3.5 rounded-full bg-surface-muted w-[78%]" />
-                    <div className="h-3.5 rounded-full bg-surface-muted w-[64%]" />
-                    <div className="h-3.5 rounded-full bg-surface-muted w-[40%]" />
-                  </div>
-                </div>
+            <section aria-label="Conversation with Sam" aria-busy="true">
+              <div aria-hidden="true" className="space-y-2.5 animate-pulse max-w-[85%]">
+                <div className="h-3.5 rounded-full bg-surface-muted w-[92%]" />
+                <div className="h-3.5 rounded-full bg-surface-muted w-[64%]" />
               </div>
               <p role="status" className="sr-only">Sam is opening the office.</p>
             </section>
           ) : (
-            <section aria-label="Conversation with Sam" className="space-y-2 sm:space-y-2.5">
+            <section aria-label="Conversation with Sam" className="space-y-4">
               {turns.map((turn) => turn.kind === "sam" ? (
-                <div key={turn.id} className="flex items-start scene-enter">
-                  <div className="max-w-[92%] sm:max-w-[85%] bg-surface border border-hairline rounded-[26px] rounded-tl-[12px] px-3.5 sm:px-4 py-2 sm:py-2.5 shadow-[var(--shadow-soft)]">
-                    <p className="text-[9.5px] sm:text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-muted mb-0.5"><span aria-hidden="true" className="inline-block w-[6px] h-[6px] rounded-full bg-accent mr-1.5 align-middle" />Sam</p>
-                    <p className="font-serif text-[14px] sm:text-[15px] leading-[1.45] sm:leading-[1.5] whitespace-pre-line">{turn.text}</p>
-                  </div>
+                <div key={turn.id} className={`scene-enter max-w-[92%] sm:max-w-[85%] ${turn.id === 1 ? "mx-auto text-center" : ""}`}>
+                  <p className="font-serif text-[16px] sm:text-[17px] leading-[1.55] whitespace-pre-line">{turn.text}</p>
                 </div>
               ) : (
                 <div key={turn.id} className="flex justify-end scene-enter">
@@ -852,8 +747,8 @@ export function DoksimApp() {
 
           {scene === "sit" && arrived && (
             <>
-              {blindOpen && blindCard}
-              {talkComposer("talk-sam", "Talk to Sam, or paste a thread.")}
+              {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
+              <div className="mt-auto pt-2">{talkComposer("talk-sam", "Message Sam...")}</div>
             </>
           )}
 
@@ -863,7 +758,7 @@ export function DoksimApp() {
               <h2 className="font-serif font-semibold text-[22px] leading-tight">Show Sam the thread</h2>
               <label className="sr-only" htmlFor="thread-box">Paste the conversation</label>
               <textarea id="thread-box" rows={8} value={composer} onChange={(e) => { setComposer(e.target.value); callSamBack(); }} onFocus={callSamBack}
-                placeholder={"Paste here, names first if you have them. Example:\nRohan: Price is fixed at 85k.\nYou: Got it, above my budget.\nRohan: Wait, if you close today I can do 78k."}
+                placeholder="Paste the conversation, names first if you have them."
                 className="field resize-y min-h-[180px]" />
               <p className="text-[12.5px] text-ink-secondary border border-hairline rounded-[16px] px-3 py-2 bg-paper">
                 Not stored on our server, not trained on. Sent for one read only after you review every line. Free to try.
@@ -871,18 +766,13 @@ export function DoksimApp() {
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className="btn-primary min-h-[52px]" onClick={startReview}>Review it with Sam</button>
                 <label className="btn-secondary min-h-[52px] cursor-pointer">
-                  Drop a screenshot
-                  <input type="file" accept="image/*" className="sr-only" aria-label="Drop a screenshot for Sam"
-                    onChange={(e) => setShotName(e.target.files?.[0]?.name || "")} />
+                  Drop screenshots or a PDF
+                  <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
+                    onChange={(e) => { void handleFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
                 </label>
-                <button type="button" className="btn-quiet" onClick={() => showSample("rohan-bike")}>See a sample read first</button>
                 <button type="button" className="btn-quiet" onClick={() => goScene("sit")}>Back to Sam</button>
               </div>
-              {shotName && (
-                <p className="text-[13px] text-ink-secondary scene-enter">
-                  Sam has your screenshot ({shotName}) on the desk. Reading words out of images is not wired yet, and he will not pretend otherwise. Paste the text above and he reads it properly.
-                </p>
-              )}
+              {extracting && <p role="status" className="text-[13px] text-ink-secondary scene-enter">{extracting}</p>}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
             </section>
           )}
@@ -945,8 +835,23 @@ export function DoksimApp() {
               <div className="border border-hairline bg-surface rounded-[32px] shadow-[var(--shadow-soft)] p-4 sm:p-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="eyebrow">On the desk · {report.label}</p>
-                  <span className="status-pill">{report.offline ? "Sample from the drawer" : "Live read"}</span>
+                  <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
                 </div>
+                {pinned && (
+                  <div className="mt-3 border border-hairline bg-paper rounded-[20px] px-3.5 py-2.5" aria-label="Pinned thread">
+                    <p className="journal-margin">Pinned in this thread · {pinned.label}{pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}</p>
+                    {pinned.thumbs.length > 0 && (
+                      <div className="flex gap-2 mt-2">{pinned.thumbs.map((src, i) => (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img key={i} src={src} alt={`Screenshot ${i + 1} you dropped`} className="h-16 w-auto rounded-[12px] border border-hairline object-cover" />
+                      ))}</div>
+                    )}
+                    <details className="mt-1.5">
+                      <summary className="text-[12.5px] text-ink-secondary cursor-pointer">The exact words Sam read</summary>
+                      <pre className="whitespace-pre-wrap text-[12.5px] leading-relaxed mt-1.5 max-h-[220px] overflow-y-auto">{pinned.transcript}</pre>
+                    </details>
+                  </div>
+                )}
                 <div className="mt-3">
                   <ReadDossier read={report.read} userHunch={userHunch} isOfflineSample={report.offline}
                     highlightedClueIds={highlighted} activeClueId={activeClue}
@@ -956,7 +861,7 @@ export function DoksimApp() {
                 </div>
                 <p className="font-serif italic text-[14px] text-ink-secondary mt-3">A read, not a verdict.</p>
               </div>
-              {talkComposer("talk-sam-report", "Ask Sam about this read, or paste the next thread.")}
+              {talkComposer("talk-sam-report", "Ask about this thread: draft a reply, what if I say X, check page 2...")}
             </section>
           )}
 
@@ -1095,15 +1000,11 @@ export function DoksimApp() {
             </section>
           )}
 
-          <footer className="px-1 pb-4 text-[12px] text-ink-muted leading-relaxed">
-            A read is a guess with evidence, not a verdict. Sam charges one true story.
-            Built by Kartikey Singh, code and research public on{" "}
-            <a className="underline underline-offset-2 hover:text-accent" href="https://github.com/KARTIKEYSINGH009/doksim" target="_blank" rel="noreferrer">GitHub</a>.
-          </footer>
         </main>
 
       </div>
 
+      </div>
       {/* Local movement audit only: open /?movements=1. Not a product surface. */}
       {showMovements && (
         <section aria-label="Sam movement audit" className="max-w-[1440px] mx-auto px-3 sm:px-4 pb-32 lg:pb-10">
