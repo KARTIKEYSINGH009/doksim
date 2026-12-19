@@ -493,3 +493,29 @@ html, body { height: 100%; overflow: hidden; }
   }
   .desk-inner { width: clamp(420px, 38vw, 540px); }
 }
+
+/* Talk to Sam realtime voice panel. Opaque overlay, Sam centre,
+   transcript under him, tiny controls. No fake voice states. */
+.voice-panel {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px; background: rgb(20 17 14 / .45);
+  backdrop-filter: blur(6px);
+}
+.voice-panel-card {
+  width: min(520px, 100%); max-height: calc(100dvh - 32px);
+  overflow-y: auto; border: 1px solid var(--border-hairline);
+  border-radius: 32px; background: var(--bg-surface);
+  box-shadow: var(--shadow-lift); padding: 20px 20px 16px;
+}
+.voice-lines {
+  display: flex; flex-direction: column; gap: 10px;
+  max-height: 220px; overflow-y: auto; overscroll-contain: contain;
+  border: 1px solid var(--border-hairline); background: var(--bg-paper);
+  border-radius: 20px; padding: 14px 16px;
+}
+@media (max-width: 640px) {
+  .voice-panel { align-items: flex-end; padding: 10px; }
+  .voice-panel-card { border-radius: 28px; padding: 16px 16px 12px; }
+  .voice-lines { max-height: 180px; }
+}

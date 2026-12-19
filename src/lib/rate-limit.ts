@@ -6,19 +6,25 @@ const buckets = new Map<string, number[]>();
 
 export const MAX_TRANSCRIPT_CHARS = 12000;
 export const MAX_HUNCH_CHARS = 600;
+export const MAX_CHAT_MESSAGE_CHARS = 2000;
+export const MAX_CHAT_HISTORY_TURNS = 12;
 
-export function checkRateLimit(key: string): {
+export function checkRateLimit(
+  key: string,
+  maxRequests: number = MAX_REQUESTS,
+  windowMs: number = WINDOW_MS
+): {
   allowed: boolean;
   remaining: number;
   retryAfterSeconds: number;
 } {
   const now = Date.now();
   const existing = buckets.get(key) || [];
-  const fresh = existing.filter((ts) => now - ts < WINDOW_MS);
+  const fresh = existing.filter((ts) => now - ts < windowMs);
 
-  if (fresh.length >= MAX_REQUESTS) {
+  if (fresh.length >= maxRequests) {
     const oldest = fresh[0];
-    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + WINDOW_MS - now) / 1000));
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
     buckets.set(key, fresh);
     return { allowed: false, remaining: 0, retryAfterSeconds };
   }
@@ -37,7 +43,13 @@ export function checkRateLimit(key: string): {
 
   return {
     allowed: true,
-    remaining: MAX_REQUESTS - fresh.length,
+    remaining: maxRequests - fresh.length,
     retryAfterSeconds: 0,
   };
+}
+
+export function getClientIp(req: { headers: { get(name: string): string | null } }): string {
+  const fwd = req.headers.get("x-forwarded-for");
+  if (fwd) return fwd.split(",")[0].trim();
+  return req.headers.get("x-real-ip") || "local";
 }

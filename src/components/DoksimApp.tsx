@@ -8,6 +8,8 @@ import { localRead, followUpReply } from "@/lib/local-read";
 import { extractFiles } from "@/lib/extract-files";
 import { CaseDrawer } from "./CaseDrawer";
 import { SamMark, SAM_STATES, type SamState } from "./SamMark";
+import { SamVoicePanel } from "./SamVoicePanel";
+import type { VoiceStatus } from "@/lib/live-voice";
 
 /* Sam's room, v3. One continuous thread, Sam beside you,
    evidence kept beside the conversation. He speaks first; reading a
@@ -16,7 +18,7 @@ import { SamMark, SAM_STATES, type SamState } from "./SamMark";
 
 type Scene = "sit" | "thread" | "review" | "report" | "brief" | "notebook" | "draft";
 type Tab = "today" | "sam" | "people" | "notebook";
-type Turn = { id: number; kind: "sam" | "user"; text: string };
+type Turn = { id: number; kind: "sam" | "user"; text: string; local?: boolean; pending?: boolean };
 type Report = { read: SamReadResponse; offline: boolean; note: CaseFileNote | null; label: string; local?: boolean };
 type Pinned = { label: string; transcript: string; pages: string[]; thumbs: string[] };
 type Person = { name: string; note: string; mentions: number; source?: string; sourceCaseId?: string };
@@ -149,6 +151,9 @@ export function DoksimApp() {
      only the visitor typing or clicking does. */
   const autoFocusRef = useRef(false);
   const [voiceNotice, setVoiceNotice] = useState("");
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [chatPending, setChatPending] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [noticing, setNoticing] = useState(false);
   /* One-shot movements tied to real events: waking on arrival,
@@ -403,20 +408,14 @@ ${callback}` }];
   }, [stopMouth]);
   useEffect(() => () => stopAudio(), [stopAudio]);
 
-  /* The honest gate stays: /api/voice-session decides, Sam just
-     says the answer in his own words. No server talk on the page. */
-  const checkVoice = useCallback(async () => {
-    setVoiceNotice("One moment. Let me see if my voice is in today.");
-    try {
-      const res = await fetch("/api/voice-session", { method: "POST" });
-      const data = (await res.json()) as { ready?: boolean };
-      setVoiceNotice(data.ready
-        ? "My voice is in today. Say it out loud and I will listen."
-        : "Not yet, and I will not fake it. For now you type and I read.");
-    } catch {
-      setVoiceNotice("Not yet, and I will not fake it. For now you type and I read.");
-    }
-  }, []);
+  /* Talk to Sam opens the realtime panel. The panel asks
+     /api/voice-session for a one-use token; no server key means
+     Sam says so plainly inside the panel. No fake voice. */
+  const openVoice = useCallback(() => {
+    callSamBack();
+    setVoiceNotice("");
+    setVoiceOpen(true);
+  }, [callSamBack]);
   const toggleTheme = () => {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
@@ -438,8 +437,10 @@ ${callback}` }];
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     });
   }, []);
-  const say = (userText: string, samText: string) => {
-    const next = [...turns, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }];
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const commitTurns = useCallback((next: Turn[]) => {
+    turnsRef.current = next;
     setTurns(next);
     if (activeCaseId) {
       setCases((prev) => {
@@ -447,6 +448,55 @@ ${callback}` }];
         try { window.localStorage.setItem(CASES_KEY, JSON.stringify(updated)); } catch { /* ignore */ }
         return updated;
       });
+    }
+  }, [activeCaseId]);
+  const say = (userText: string, samText: string) => {
+    commitTurns([...turnsRef.current, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }]);
+  };
+  /* Sam answers through /api/chat when the live desk is connected.
+     Missing key or a failed call falls back to the local reply,
+     labelled local in the thread. Never faked as live. */
+  const askSam = async (userText: string, fallback: string) => {
+    if (chatPending) return;
+    const history = turnsRef.current
+      .filter((t) => !t.pending)
+      .slice(-10)
+      .map((t) => ({ role: t.kind === "user" ? "user" as const : "assistant" as const, content: t.text.slice(0, 2000) }));
+    const pendingId = tid();
+    commitTurns([...turnsRef.current,
+      { id: tid(), kind: "user" as const, text: userText },
+      { id: pendingId, kind: "sam" as const, text: "One moment. Let me look at that properly.", pending: true }]);
+    setChatPending(true);
+    const readSummary = report
+      ? [
+          `Opening: ${report.read.sam_opening}`,
+          ...report.read.clues.map((c) => `Clue (${c.confidence}${c.is_guess ? ", guess" : ""}): "${c.quote}" ${c.why_it_matters}`),
+          ...report.read.the_read.wants.map((c) => `Wants (${c.confidence}, guess): ${c.claim}`),
+          ...report.read.the_read.fears.map((c) => `Fears (${c.confidence}, guess): ${c.claim}`),
+          ...report.read.the_read.hides.map((c) => `What remains unclear (${c.confidence}, guess): ${c.claim}`),
+        ].join("\n").slice(0, 4000)
+      : "";
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: userText,
+          history,
+          pinnedTranscript: pinned && scene === "report" ? pinned.transcript : "",
+          readSummary: scene === "report" ? readSummary : "",
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
+      if (res.ok && data.reply) {
+        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.reply!, pending: false } : t));
+      } else {
+        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: fallback, pending: false, local: true } : t));
+      }
+    } catch {
+      commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: fallback, pending: false, local: true } : t));
+    } finally {
+      setChatPending(false);
     }
   };
   /* Desk drawer opens only when needed/tapped. Opening it collapses
@@ -501,7 +551,7 @@ ${callback}` }];
       return;
     }
     if (pinned && report && scene === "report" && !/watch you work|brief me|notebook/i.test(text)) {
-      say(text, followUpReply(text, pinned.transcript, report.read, pinned.pages));
+      void askSam(text, followUpReply(text, pinned.transcript, report.read, pinned.pages));
       return;
     }
     if (/\b(bye|goodbye|see you|good night|gtg)\b/i.test(text)) showMoment("goodbye", 5000);
@@ -509,8 +559,8 @@ ${callback}` }];
     if (/brief me|before (a|the) call|meeting coming|interview coming/i.test(text)) { say(text, "Good instinct. Two lines is all I need: who you are facing, and what feels off. I deal the cards, you keep the call."); goScene("brief"); return; }
     if (/draft|write (a|the) message|help me reply/i.test(text)) { say(text, "Then we write it together. Tell me who it is for and the one true thing you need to say. You approve, you send. I never send anything."); goScene("draft"); return; }
     if (/notebook|who do you remember|people you remember/i.test(text)) { say(text, people.length ? "Open it. Everyone there came from your own words, and you can forget anyone in one tap." : "Blank page so far. I invent no one. Mention someone twice and I will start noticing with you."); goScene("notebook"); return; }
-    if (/talk to you|voice|call you|speak to you/i.test(text)) { say(text, "I would like that too. Real voice only, no robot reading my lines. Look up by my chair, I will tell you plainly if it is in today."); void checkVoice(); return; }
-    say(text, samReply(text, people));
+    if (/talk to you|voice|call you|speak to you/i.test(text)) { say(text, "I would like that too. Real voice only, no robot reading my lines. The panel is open; if my voice is not wired today, it will tell you plainly."); openVoice(); return; }
+    void askSam(text, samReply(text, people));
   };
 
   const submitBrief = () => {
@@ -663,7 +713,7 @@ ${callback}` }];
         ? `Stay with this exact line: "${top.quote}" It is marked ${top.confidence}${top.is_guess ? ", guess" : ""}. ${top.why_it_matters} The ordinary explanations sit beside it in the dossier, so we test the phrasing, we do not convict it.`
         : "No single line carries enough weight to inspect alone. That itself is information: ask for one verifiable detail in writing.");
     } else if (kind === "draft") {
-      say("Draft my reply.", followUpReply("Draft a 2-line response that doesn't sound needy", pinned.transcript, report.read, pinned.pages));
+      void askSam("Draft my reply. Two lines, nothing needy in it.", followUpReply("Draft a 2-line response that doesn't sound needy", pinned.transcript, report.read, pinned.pages));
     } else {
       const earlier = cases.find((c) => c.id !== activeCaseId);
       say("Compare with the earlier note.", earlier
@@ -814,8 +864,10 @@ ${callback}` }];
   );
   /* Honest presence: each state is a real event, never decoration. */
   const samState: SamState = presence !== "present" ? presence
+    : voiceOpen && voiceStatus === "speaking" ? "speaking"
     : playing ? "speaking"
-    : isReading ? "thinking"
+    : isReading || chatPending || (voiceOpen && voiceStatus === "thinking") ? "thinking"
+    : voiceOpen && (voiceStatus === "listening" || voiceStatus === "connecting") ? "listening"
     : moment ? moment
     : noticing ? "noticing"
     : (composerFocus || talk.trim() || composer.trim()) ? "listening"
@@ -911,7 +963,7 @@ ${callback}` }];
         <button type="button" className="composer-tool shrink-0" aria-label="Talk to Sam by voice" title="Voice"
           onMouseEnter={() => setHoverCue("voice")} onMouseLeave={() => setHoverCue(null)}
           onFocus={() => setHoverCue("voice")} onBlur={() => setHoverCue(null)}
-          onClick={() => { void checkVoice(); }}>
+          onClick={() => { openVoice(); }}>
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
         </button>
         {hasContent && (
@@ -1024,6 +1076,8 @@ ${callback}` }];
               {turns.map((turn) => turn.kind === "sam" ? (
                 <div key={turn.id} className={`scene-enter max-w-[92%] sm:max-w-[85%] ${turn.id === 1 ? "mx-auto text-center" : ""}`}>
                   <p className="font-serif text-[16px] sm:text-[17px] leading-[1.55] whitespace-pre-line">{turn.text}</p>
+                  {turn.local && <p className="journal-margin mt-1.5">Local reply · live desk not connected</p>}
+                  {turn.pending && <p className="journal-margin mt-1.5" role="status">Sam is thinking</p>}
                 </div>
               ) : (
                 <div key={turn.id} className="flex justify-end scene-enter">
@@ -1385,6 +1439,7 @@ ${callback}` }];
         )}
       </aside>
 
+      <SamVoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} onStatus={setVoiceStatus} />
       <CaseDrawer open={drawerOpen} initialFileId={drawerFileId} unlockedIds={unlockedFiles}
         theme={theme} onUnlockFile={unlockFile} onClose={() => setDrawerOpen(false)} />
     </div>

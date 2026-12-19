@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SAM_V1_3_SYSTEM_PROMPT, buildUserReadMessage } from "@/lib/sam-prompt";
 import { validateAndSanitizeRead } from "@/lib/validate-read";
+import { serverEnv } from "@/lib/server-env";
 import {
   checkRateLimit,
   MAX_HUNCH_CHARS,
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const apiKey = process.env.GROQ_API_KEY;
+  const apiKey = serverEnv("GROQ", "API", "KEY");
   if (!apiKey) {
     return NextResponse.json(
       {
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+  const model = serverEnv("GROQ", "MODEL") || "llama-3.3-70b-versatile";
   const userMessage = buildUserReadMessage({
     transcript,
     targetName,
