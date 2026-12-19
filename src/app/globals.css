@@ -452,3 +452,44 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
   .composer-input { padding: 9px 4px !important; font-size: 15.5px !important; }
   .composer-modes { margin-top: 10px; }
 }
+
+/* Fixed app shell, Gemini Task / Muse Agent style: document
+   never scrolls; sidebar, thread, desk each own their scroll;
+   composer pinned in the shell with safe-area padding. */
+html, body { height: 100%; overflow: hidden; }
+.app-shell { height: 100dvh; overflow: hidden; }
+.chat-column { transition: width .5s var(--ease-smooth), margin .5s var(--ease-smooth); }
+.thread-scroll { scrollbar-gutter: stable; }
+.composer-dock { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+@keyframes mobile-drawer-slide { from { opacity: 0; transform: translateX(-44px); } to { opacity: 1; transform: none; } }
+.mobile-drawer-enter { animation: mobile-drawer-slide .38s var(--ease-smooth) both; }
+
+/* Right desk artifact drawer. Mobile: full-height right overlay.
+   Desktop: in-flow animated width, chat shifts left as it opens;
+   inner keeps a fixed clamp width so content never squeezes. */
+.desk-drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; z-index: 50;
+  width: min(94vw, 540px);
+  transform: translateX(105%);
+  transition: transform .5s var(--ease-smooth), width .5s var(--ease-smooth), box-shadow .5s var(--ease-smooth);
+  border-left: 1px solid var(--border-hairline);
+  visibility: hidden;
+}
+.desk-drawer[data-desk-drawer="open"] {
+  transform: none; visibility: visible;
+  box-shadow: var(--shadow-lift);
+}
+.desk-inner { width: min(94vw, 540px); }
+@media (min-width: 1024px) {
+  .desk-drawer {
+    position: relative; top: auto; right: auto; bottom: auto; z-index: auto;
+    width: 0; transform: none; overflow: hidden;
+    border-left: 1px solid transparent;
+  }
+  .desk-drawer[data-desk-drawer="open"] {
+    width: clamp(420px, 38vw, 540px);
+    border-left-color: var(--border-hairline);
+    box-shadow: none;
+  }
+  .desk-inner { width: clamp(420px, 38vw, 540px); }
+}

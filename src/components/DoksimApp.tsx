@@ -273,7 +273,8 @@ export function DoksimApp() {
   const [highlighted, setHighlighted] = useState<string[]>([]);
   const [activeClue, setActiveClue] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
-  const [evidenceOpen, setEvidenceOpen] = useState(true);
+  const [deskOpen, setDeskOpen] = useState(false);
+  const sidebarBeforeDesk = useRef<boolean | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [openLoopDismissed, setOpenLoopDismissed] = useState<string | null>(null);
 
@@ -431,9 +432,46 @@ ${callback}` }];
     });
   }, []);
   const scrollTop = () => mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-  const say = (userText: string, samText: string) =>
-    setTurns((t) => [...t, { id: tid(), kind: "user", text: userText }, { id: tid(), kind: "sam", text: samText }]);
-  const goScene = (s: Scene) => { setScene(s); scrollTop(); };
+  const scrollThreadBottom = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const el = mainRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  }, []);
+  const say = (userText: string, samText: string) => {
+    const next = [...turns, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }];
+    setTurns(next);
+    if (activeCaseId) {
+      setCases((prev) => {
+        const updated = prev.map((c) => c.id === activeCaseId ? { ...c, turns: next } : c);
+        try { window.localStorage.setItem(CASES_KEY, JSON.stringify(updated)); } catch { /* ignore */ }
+        return updated;
+      });
+    }
+  };
+  /* Desk drawer opens only when needed/tapped. Opening it collapses
+     the left sidebar if open so the chat shifts left animated;
+     closing restores the sidebar state from before the desk. */
+  const openDesk = () => {
+    if (!deskOpen) {
+      sidebarBeforeDesk.current = sidebarOpen;
+      if (sidebarOpen) setSidebarOpen(false);
+    }
+    setMobileNav(false);
+    setDeskOpen(true);
+  };
+  const closeDesk = useCallback(() => {
+    setDeskOpen(false);
+    if (sidebarBeforeDesk.current !== null) {
+      setSidebarOpen(sidebarBeforeDesk.current);
+      sidebarBeforeDesk.current = null;
+    }
+  }, []);
+  const goScene = (s: Scene) => {
+    if (s !== "report") closeDesk();
+    setScene(s);
+    if (s !== "sit" && s !== "report") scrollTop();
+  };
   const goTab = (next: Tab) => {
     setTab(next);
     if (next === "people" || next === "notebook") goScene("notebook");
@@ -545,12 +583,14 @@ ${callback}` }];
   const openReport = (rep: Report, samLine: string, pinnedOverride?: Pinned | null) => {
     showMoment("milestone", 5000);
     setReport(rep);
-    const item: CaseItem = { id: `case-${Date.now()}`, label: rep.label, when: Date.now(), report: rep, pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, thumbs: [] } : null, turns: [] };
+    const caseTurns = [...turns, { id: tid(), kind: "user" as const, text: "What do you see, Sam?" }, { id: tid(), kind: "sam" as const, text: samLine }];
+    const item: CaseItem = { id: `case-${Date.now()}`, label: rep.label, when: Date.now(), report: rep, pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, thumbs: [] } : null, turns: caseTurns };
     setActiveCaseId(item.id);
-    setEvidenceOpen(true);
+    setDeskOpen(false);
+    sidebarBeforeDesk.current = null;
     if (rep.label && rep.label !== "Pasted thread") rememberPerson(rep.label, "Thread read in the office.", (pinnedOverride ?? pinned)?.label || rep.label, item.id);
     setCases((prev) => { const next = [item, ...prev].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
-    say("What do you see, Sam?", samLine);
+    setTurns(caseTurns);
     goScene("report");
   };
   const stageFiles = (files: File[]) => {
@@ -696,14 +736,18 @@ ${callback}` }];
   const newConversation = () => {
     setActiveCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
     pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
-    setPendingAttachments([]); setEvidenceOpen(true); setPrefsOpen(false);
+    setPendingAttachments([]); setDeskOpen(false); sidebarBeforeDesk.current = null; setSidebarOpen(true); setPrefsOpen(false);
     setTurns([{ id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." }]);
     setTab("today"); goScene("sit"); setMobileNav(false);
     window.setTimeout(() => composerRef.current?.focus(), 60);
   };
   const openCase = (item: CaseItem) => {
-    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned); setEvidenceOpen(true);
-    if (item.turns?.length) setTurns(item.turns);
+    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); sidebarBeforeDesk.current = null;
+    setTurns(item.turns?.length ? item.turns : [
+      { id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." },
+      { id: tid(), kind: "user", text: "What do you see, Sam?" },
+      { id: tid(), kind: "sam", text: "The read is on the desk. Open it when you need the working, or ask me here." },
+    ]);
     setMobileNav(false); setPrefsOpen(false); goScene("report");
   };
   const sidebarBody = (collapsed: boolean) => (
@@ -777,6 +821,12 @@ ${callback}` }];
     : (composerFocus || talk.trim() || composer.trim()) ? "listening"
     : scene === "review" ? "waiting"
     : arrival;
+  /* Hero Sam only on the clean home. After the first message or
+     any scene change he shrinks into the compact thread header. */
+  const started = turns.length > 1 || scene !== "sit" || Boolean(report);
+  useEffect(() => {
+    if ((scene === "sit" || scene === "report") && turns.length > 1) scrollThreadBottom();
+  }, [turns.length, scene, scrollThreadBottom]);
   const talkComposer = (id: string, placeholder: string) => {
     const hasContent = Boolean(talk.trim()) || pendingAttachments.length > 0;
     const expanded = pendingAttachments.length > 0 || talk.includes("\n") || talk.length > 88;
@@ -784,7 +834,7 @@ ${callback}` }];
       : composerMode === "read" ? "Paste a conversation, or drop screenshots or a PDF"
       : placeholder;
     return (
-    <div className="sticky bottom-3 z-20">
+    <div>
     <form onSubmit={sendTalk} aria-label="Ask Sam: chat, or read a conversation"
       data-drop={dragOver ? "true" : undefined}
       data-mode={composerMode}
@@ -888,53 +938,75 @@ ${callback}` }];
   };
 
   return (
-    <div className="min-h-[100dvh] bg-paper text-ink lg:flex">
-      {/* Left sidebar: conversations, notebook, people. Main stays chat. */}
+    <div className="app-shell bg-paper text-ink flex" data-desk-open={deskOpen ? "true" : undefined} data-started={started ? "true" : undefined}>
+      {/* Left sidebar: persistent in the fixed shell, collapsible. */}
       <aside aria-label="Sidebar" data-sidebar={sidebarOpen ? "open" : "collapsed"}
-        className={`hidden lg:block shrink-0 sticky top-0 h-[100dvh] border-r border-hairline bg-surface/60 px-3 py-3 transition-[width] duration-300 ${sidebarOpen ? "w-[264px]" : "w-[68px]"}`}>
+        className={`hidden lg:flex flex-col shrink-0 h-full min-h-0 border-r border-hairline bg-surface/60 px-3 py-3 transition-[width] duration-500 ${sidebarOpen ? "w-[264px]" : "w-[68px]"}`}>
         {sidebarBody(!sidebarOpen)}
       </aside>
       {mobileNav && (
         <div className="lg:hidden fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Menu">
           <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/35 overlay-enter" onClick={() => setMobileNav(false)} />
-          <aside aria-label="Sidebar" className="absolute left-0 top-0 h-full w-[280px] max-w-[85vw] bg-surface border-r border-hairline px-3 py-3 drawer-enter shadow-[var(--shadow-lift)]">
+          <aside aria-label="Sidebar" className="absolute left-0 top-0 h-full w-[280px] max-w-[85vw] bg-surface border-r border-hairline px-3 py-3 mobile-drawer-enter shadow-[var(--shadow-lift)]">
             {sidebarBody(false)}
           </aside>
         </div>
       )}
-      <div className="flex-1 min-w-0">
-      <header className="sticky top-0 z-30 bg-paper/95">
-        <div className="max-w-[760px] mx-auto px-4 h-12 flex items-center gap-2">
-          <button type="button" className="btn-quiet !p-2 lg:hidden" aria-label="Open menu" onClick={() => setMobileNav(true)}>
+      {/* Centre chat column: shifts left animated as the desk opens. */}
+      <div className="chat-column flex-1 min-w-0 h-full min-h-0 flex flex-col">
+      <header className="thread-header shrink-0 bg-paper/95 border-b border-hairline/60">
+        <div className={`mx-auto px-3 sm:px-4 flex items-center gap-2.5 transition-[max-width] duration-500 ${deskOpen ? "max-w-[700px]" : "max-w-[800px]"} ${started ? "h-[68px]" : "h-12"}`}>
+          <button type="button" className="btn-quiet !p-2 lg:hidden shrink-0" aria-label="Open menu" onClick={() => setMobileNav(true)}>
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
-          <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
-          <div className="ml-auto lg:hidden relative">
-            <button type="button" className="btn-quiet !px-3" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}>
-              Preferences
-            </button>
-            {prefsOpen && (
-              <div role="dialog" aria-label="Preferences" className="absolute right-0 top-full mt-1 z-30 w-[220px] border border-hairline bg-surface rounded-[20px] p-3 space-y-2 scene-enter">
-                <p className="journal-margin">Preferences</p>
-                <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
-                  className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
-                  <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
-                </button>
-                <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device.</p>
-                <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
+          {started ? (
+            <div className="flex items-center gap-2.5 min-w-0 scene-enter">
+              <SamMark size={56} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
+              <div className="min-w-0">
+                <p className="font-serif font-semibold text-[17px] leading-tight truncate">Sam Bennett</p>
+                <SamPresence state={samState} cue={hoverCue} />
               </div>
+            </div>
+          ) : (
+            <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
+          )}
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            {report && scene === "report" && (
+              <button type="button" className="btn-secondary !py-2 !px-3.5 !text-[13px]" aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
+                onClick={() => deskOpen ? closeDesk() : openDesk()}>
+                {deskOpen ? "Close desk" : "On the desk"}
+              </button>
             )}
+            <div className="lg:hidden relative">
+              <button type="button" className="btn-quiet !px-3" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}>
+                Preferences
+              </button>
+              {prefsOpen && (
+                <div role="dialog" aria-label="Preferences" className="absolute right-0 top-full mt-1 z-30 w-[220px] border border-hairline bg-surface rounded-[20px] p-3 space-y-2 scene-enter">
+                  <p className="journal-margin">Preferences</p>
+                  <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
+                    className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
+                    <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
+                  </button>
+                  <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device.</p>
+                  <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
-      <div ref={mainRef} className="max-w-[760px] mx-auto px-4 pt-6 pb-6 flex flex-col gap-5 min-h-[calc(100dvh-48px)]">
-        {/* Sam presence, centred like a bot home. No card, no doors. */}
-        <section aria-label="Sam Bennett" className="flex flex-col items-center text-center pt-2">
-          <SamMark size={104} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
-          <p className="font-serif font-semibold text-[22px] leading-tight mt-3">Sam Bennett</p>
-          <p className="mt-1"><SamPresence state={samState} cue={hoverCue} /></p>
-        </section>
+      {/* Internally scrolling compact thread. Document never scrolls. */}
+      <div ref={mainRef} data-thread-scroll="true" className="thread-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain">
+      <div className={`mx-auto px-4 pt-5 pb-6 flex flex-col gap-5 min-h-full transition-[max-width] duration-500 ${deskOpen ? "max-w-[700px]" : "max-w-[800px]"}`}>
+        {!started && (
+          <section aria-label="Sam Bennett" className="flex flex-col items-center text-center pt-4 sm:pt-8">
+            <SamMark size={104} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
+            <p className="font-serif font-semibold text-[22px] leading-tight mt-3">Sam Bennett</p>
+            <p className="mt-1"><SamPresence state={samState} cue={hoverCue} /></p>
+          </section>
+        )}
 
         <main aria-label="Conversation with Sam" className="flex flex-col gap-4 flex-1 min-w-0 w-full">
           {/* Conversation is home. Until the notebook check lands, a quiet
@@ -978,7 +1050,6 @@ ${callback}` }];
                 </div>
               )}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
-              <div className="mt-auto pt-2">{talkComposer("talk-sam", "Ask Sam")}</div>
             </>
           )}
 
@@ -1062,42 +1133,33 @@ ${callback}` }];
 
           {scene === "report" && report && (
             <section aria-label="Sam's read" className="space-y-3 scene-enter">
-              <div className="border border-hairline bg-surface rounded-[32px] shadow-[var(--shadow-soft)] p-4 sm:p-5">
+              {/* Compact artifact card in the thread. The full dossier
+                  lives only in the right desk drawer, opened on tap. */}
+              <div className="border border-hairline bg-surface rounded-[26px] shadow-[var(--shadow-soft)] p-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="eyebrow">On the desk · {report.label}</p>
                   <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
-                  {!evidenceOpen && <button type="button" className="btn-quiet !py-1 hidden xl:inline-flex" onClick={() => setEvidenceOpen(true)}>Evidence</button>}
                 </div>
-                {pinned && (
-                  <div className="mt-3 border border-hairline bg-paper rounded-[20px] px-3.5 py-2.5" aria-label="Pinned thread">
-                    <p className="journal-margin">Pinned in this thread · {pinned.label}{pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}</p>
-                    {pinned.thumbs.length > 0 && (
-                      <div className="flex gap-2 mt-2">{pinned.thumbs.map((src, i) => (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img key={i} src={src} alt={`Screenshot ${i + 1} you dropped`} className="h-16 w-auto rounded-[12px] border border-hairline object-cover" />
-                      ))}</div>
-                    )}
-                    <details className="mt-1.5">
-                      <summary className="text-[12.5px] text-ink-secondary cursor-pointer">The exact words Sam read</summary>
-                      <pre className="whitespace-pre-wrap text-[12.5px] leading-relaxed mt-1.5 max-h-[220px] overflow-y-auto">{pinned.transcript}</pre>
-                    </details>
-                  </div>
-                )}
-                <div className="mt-3">
-                  <ReadDossier read={report.read} userHunch={userHunch} isOfflineSample={report.offline}
-                    highlightedClueIds={highlighted} activeClueId={activeClue}
-                    onHighlightClues={(ids, primary) => { setHighlighted(ids); setActiveClue(primary ?? null); }}
-                    earnedNote={report.note}
-                    onOpenCaseFile={(fileId) => { setDrawerFileId(fileId); setDrawerOpen(true); }} />
+                <p className="font-serif text-[16.5px] leading-snug mt-2.5">{report.read.sam_opening}</p>
+                <p className="text-[12.5px] text-ink-secondary mt-2">
+                  {report.read.clues.length} quoted {report.read.clues.length === 1 ? "clue" : "clues"}
+                  {pinned ? ` · pinned ${pinned.label}${pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}` : ""}
+                  {report.read.baseline.sufficient ? " · baseline noted" : " · thin ground, labels capped"}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 mt-3">
+                  <button type="button" className="btn-primary !py-2.5 !px-5 !text-[13.5px]"
+                    aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
+                    onClick={() => deskOpen ? closeDesk() : openDesk()}>
+                    {deskOpen ? "Close desk" : "Open desk"}
+                  </button>
+                  <span className="text-[12.5px] text-ink-muted">Baseline, clues, the read, next move.</span>
                 </div>
-                <p className="font-serif italic text-[14px] text-ink-secondary mt-3">A read, not a verdict.</p>
               </div>
               <div aria-label="Next with Sam" className="flex flex-wrap gap-1.5">
                 <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("inspect")}>Inspect phrasing</button>
                 <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft reply</button>
                 <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare earlier note</button>
               </div>
-              {talkComposer("talk-sam-report", "Ask Sam about this thread")}
             </section>
           )}
 
@@ -1243,66 +1305,12 @@ ${callback}` }];
           )}
 
         </main>
-
-      </div>
-
-      </div>
-      {scene === "report" && report && evidenceOpen && (
-        <aside aria-label="Evidence drawer" data-evidence-drawer="open"
-          className="hidden xl:block shrink-0 sticky top-0 h-[100dvh] w-[340px] overflow-y-auto border-l border-hairline bg-surface/60 px-4 py-4 scene-enter">
-          <div className="flex items-center gap-2">
-            <p className="eyebrow">Evidence</p>
-            <button type="button" className="btn-quiet !p-2 ml-auto" aria-label="Close evidence drawer" onClick={() => setEvidenceOpen(false)}>×</button>
-          </div>
-          <p className="font-serif font-semibold text-[18px] leading-tight mt-1">{report.label}</p>
-          <div className="flex flex-wrap gap-1.5 mt-2">
-            <span className="source-chip">Source: {pinned?.label || report.label}</span>
-            <span className="status-pill">{report.local ? "Local read" : report.offline ? "Offline read" : "Live read"}</span>
-          </div>
-          {pinned && pinned.thumbs.length > 0 && (
-            <div className="flex gap-2 mt-3">{pinned.thumbs.map((src, i) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img key={i} src={src} alt={`Screenshot ${i + 1} you dropped`} className="h-20 w-auto rounded-[12px] border border-hairline object-cover" />
-            ))}</div>
-          )}
-          <section aria-label="Baseline in evidence drawer" className="mt-4 border border-hairline bg-paper rounded-[20px] px-3.5 py-3">
-            <p className="journal-margin">Baseline</p>
-            <p className="text-[13px] leading-relaxed text-ink-secondary mt-1">
-              {report.read.baseline.sufficient ? report.read.baseline.traits.join(" ") : "Thin ground. No baseline invented from a short thread."}
-            </p>
-            {report.read.baseline.caution && <p className="text-[12.5px] leading-relaxed text-ink-muted mt-1">{report.read.baseline.caution}</p>}
-          </section>
-          <section aria-label="Quoted clues" className="mt-4 space-y-2">
-            <p className="journal-margin">Quoted lines · labels, never percentages</p>
-            {report.read.clues.map((clue) => (
-              <button key={clue.id} type="button" onClick={() => { setHighlighted([clue.id]); setActiveClue(clue.id); }}
-                aria-pressed={activeClue === clue.id}
-                className={`w-full text-left border rounded-[20px] p-3.5 ${activeClue === clue.id ? "border-accent bg-accent-tint" : "border-hairline bg-paper hover:border-ink-muted"}`}>
-                <span className="flex flex-wrap gap-1.5 mb-1.5">
-                  <span className="status-pill">{clue.signal_type.replace("_", " ")}</span>
-                  <span className="status-pill">{clue.confidence}</span>
-                  {clue.is_guess && <span className="status-pill">guess</span>}
-                </span>
-                <span className="block font-serif text-[15.5px] leading-snug border-l border-accent pl-3">&ldquo;{clue.quote}&rdquo;</span>
-                <span className="block text-[12.5px] leading-relaxed text-ink-secondary mt-1.5">{clue.why_it_matters}</span>
-              </button>
-            ))}
-          </section>
-          {report.read.next_move.options[0] && (
-            <section aria-label="One calm question" className="mt-4 border border-hairline bg-paper rounded-[20px] px-3.5 py-3">
-              <p className="journal-margin">One calm question</p>
-              <p className="font-serif text-[15.5px] leading-snug mt-1">{report.read.next_move.options[0].text}</p>
-            </section>
-          )}
-          <p className="font-serif italic text-[13.5px] text-ink-secondary mt-4">A read, not a verdict.</p>
-        </aside>
-      )}
       {/* Local movement audit only: open /?movements=1. Not a product surface. */}
       {showMovements && (
-        <section aria-label="Sam movement audit" className="max-w-[1440px] mx-auto px-3 sm:px-4 pb-32 lg:pb-10">
+        <section aria-label="Sam movement audit" className="pt-2 pb-4">
           <h2 className="font-serif font-semibold text-[22px]">Sam movements</h2>
           <p className="text-[13px] text-ink-muted mb-4">Exact engine movements, plus Sam walking out and back in with a wave. Speaking mouth follows real recorded audio amplitude.</p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {SAM_STATES.map((state) => (
               <figure key={state} className="flex flex-col items-center gap-2 border border-hairline bg-surface rounded-[24px] p-3">
                 <SamMark size={84} state={state} label={`Sam ${state}`} />
@@ -1312,6 +1320,70 @@ ${callback}` }];
           </div>
         </section>
       )}
+
+      </div>
+      </div>
+
+      {/* Gemini pill composer pinned in the shell, never in the scroll. */}
+      {(scene === "sit" || scene === "report") && (
+        <div className="composer-dock shrink-0 bg-paper/95 px-3 sm:px-4 pt-2">
+          <div className={`mx-auto transition-[max-width] duration-500 ${deskOpen ? "max-w-[700px]" : "max-w-[800px]"}`}>
+            {talkComposer(scene === "report" ? "talk-sam-report" : "talk-sam", scene === "report" ? "Ask Sam about this thread" : "Ask Sam")}
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* Right desk artifact drawer: the one dossier surface.
+          Desktop slides in-flow (chat shifts left animated);
+          mobile is a full-height right overlay like Muse/Gemini. */}
+      {deskOpen && report && (
+        <button type="button" aria-label="Close desk drawer" onClick={closeDesk}
+          className="lg:hidden fixed inset-0 z-40 bg-black/35 overlay-enter" />
+      )}
+      <aside aria-label="Desk drawer" data-desk-drawer={deskOpen ? "open" : "closed"} aria-hidden={!deskOpen || !report}
+        className="desk-drawer shrink-0 bg-surface">
+        {report && (
+          <div className="desk-inner flex flex-col h-full min-h-0">
+            <div className="shrink-0 flex items-start gap-2 px-4 sm:px-5 pt-4 pb-3 border-b border-hairline">
+              <div className="min-w-0">
+                <p className="eyebrow">On the desk · {report.label}</p>
+                <p className="font-serif font-semibold text-[19px] leading-tight mt-1">Sam&apos;s read</p>
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  <span className="source-chip">Source: {pinned?.label || report.label}</span>
+                  <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
+                </div>
+              </div>
+              <button type="button" className="btn-quiet !p-2 ml-auto shrink-0" aria-label="Close desk drawer" onClick={closeDesk}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+              </button>
+            </div>
+            <div data-desk-scroll="true" className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4">
+              {pinned && (
+                <div className="border border-hairline bg-paper rounded-[20px] px-3.5 py-2.5 mb-4" aria-label="Pinned thread">
+                  <p className="journal-margin">Pinned in this thread · {pinned.label}{pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}</p>
+                  {pinned.thumbs.length > 0 && (
+                    <div className="flex gap-2 mt-2">{pinned.thumbs.map((src, i) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img key={i} src={src} alt={`Screenshot ${i + 1} you dropped`} className="h-16 w-auto rounded-[12px] border border-hairline object-cover" />
+                    ))}</div>
+                  )}
+                  <details className="mt-1.5">
+                    <summary className="text-[12.5px] text-ink-secondary cursor-pointer">The exact words Sam read</summary>
+                    <pre className="whitespace-pre-wrap text-[12.5px] leading-relaxed mt-1.5 max-h-[220px] overflow-y-auto">{pinned.transcript}</pre>
+                  </details>
+                </div>
+              )}
+              <ReadDossier read={report.read} userHunch={userHunch} isOfflineSample={report.offline}
+                highlightedClueIds={highlighted} activeClueId={activeClue}
+                onHighlightClues={(ids, primary) => { setHighlighted(ids); setActiveClue(primary ?? null); }}
+                earnedNote={report.note}
+                onOpenCaseFile={(fileId) => { setDrawerFileId(fileId); setDrawerOpen(true); }} />
+              <p className="font-serif italic text-[14px] text-ink-secondary mt-4 pb-2">A read, not a verdict.</p>
+            </div>
+          </div>
+        )}
+      </aside>
 
       <CaseDrawer open={drawerOpen} initialFileId={drawerFileId} unlockedIds={unlockedFiles}
         theme={theme} onUnlockFile={unlockFile} onClose={() => setDrawerOpen(false)} />
