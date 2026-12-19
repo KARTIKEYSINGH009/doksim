@@ -126,6 +126,13 @@ export function SamMark({
   const [playback, setPlayback] = useState<Playback>("still");
   /* Smooth zoom layer: the outgoing clip held as a paused frame
      while the incoming clip zooms in. Cleared after 800ms. */
+  /* Never-blank circle: the walk-return poster's first frame is
+     empty ivory (Sam has not walked in yet), which live read as a
+     blank medallion during Coming back. A still cute-Sam plate
+     sits under every clip and the clip only fades in once Sam is
+     actually visible in frame (walk-return needs ~0.85s for him
+     to enter). Avatar unchanged, same Sam throughout. */
+  const [clipVisible, setClipVisible] = useState(false);
   const [outgoing, setOutgoing] = useState<{ src: string; at: number; key: number } | null>(null);
   const [zoomKey, setZoomKey] = useState(0);
   const outgoingRef = useRef<HTMLVideoElement | null>(null);
@@ -210,6 +217,11 @@ export function SamMark({
     mq.addEventListener?.("change", sync);
     return () => { mq.removeEventListener?.("change", sync); };
   }, []);
+
+  /* A new clip starts behind the still plate until Sam is in
+     frame; same-clip state changes (returning to waving, idle to
+     listening) never re-hide him. */
+  useEffect(() => { setClipVisible(false); }, [clipSrc]);
 
   /* Warm the next zoom: away warms the walk back, the walk
      warms idle so the wave zooms smoothly into listening, idle
@@ -330,11 +342,16 @@ export function SamMark({
       }, gap);
     };
 
+    const markVisibleIfInFrame = () => {
+      const need = clipSrc === "/brand/sam/walk-return.mp4" ? 0.85 : 0.05;
+      if (video.currentTime >= need) setClipVisible(true);
+    };
     const onPlaying = () => {
       setPlayback("playing");
       pausedSince.current = 0;
       lastProgressAt.current = Date.now();
       lastTime.current = video.currentTime;
+      markVisibleIfInFrame();
     };
     const onTimeUpdate = () => {
       /* Arrival wake plays the waking clip's first stretch only.
@@ -344,6 +361,7 @@ export function SamMark({
       if (stateRef.current === "waking" && video.currentTime >= 2.65) {
         advanceOnce("waking");
       }
+      markVisibleIfInFrame();
       if (Math.abs(video.currentTime - lastTime.current) > 0.01) {
         lastTime.current = video.currentTime;
         lastProgressAt.current = Date.now();
@@ -592,17 +610,29 @@ export function SamMark({
     >
       {effective === "away" ? null : showClip && !fallback ? (
         <>
+          {/* Still cute-Sam plate under the clip: the circle is
+              never blank while a clip warms up or Sam walks in. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={large ? "/brand/sam-fullbody-cute.jpg" : "/brand/sam-face-cute.jpg"}
+            alt=""
+            width={size}
+            height={size}
+            draggable={false}
+            data-fallback-plate={clipVisible ? "covered" : "showing"}
+            className="sam-figure sam-layer sam-fallback-plate"
+          />
           <video
             ref={videoRef}
             key={`${clipSrc}-${retryNonce}`}
             src={clipSrc}
-            poster={clipSrc ? POSTER[clipSrc] : undefined}
+            poster={clipSrc === "/brand/sam/walk-return.mp4" ? "/brand/sam-fullbody-cute.jpg" : clipSrc ? POSTER[clipSrc] : undefined}
             muted
             playsInline
             loop={LOOP_STATES.has(effective)}
             preload="auto"
             disablePictureInPicture
-            className={`sam-figure sam-figure-video sam-layer${zoomKey > 0 ? " sam-zoom-in" : ""}${effective === "leaving" || effective === "returning" || effective === "waving" ? " sam-figure-closeup" : ""}`}
+            className={`sam-figure sam-figure-video sam-layer${clipVisible ? "" : " sam-clip-waiting"}${zoomKey > 0 ? " sam-zoom-in" : ""}${effective === "leaving" || effective === "returning" || effective === "waving" ? " sam-figure-closeup" : ""}`}
             aria-hidden="true"
             tabIndex={-1}
           />

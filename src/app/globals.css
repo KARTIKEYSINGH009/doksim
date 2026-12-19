@@ -72,10 +72,42 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
 .soft-card { border-radius: var(--radius-card, 28px); box-shadow: var(--shadow-soft); }
 .soft-lift:hover:not(:disabled) { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
 .soft-lift:active:not(:disabled) { transform: translateY(0) scale(.99); }
-.composer-shell { border-radius: var(--radius-xl); box-shadow: none; border-color: var(--brass); transition: box-shadow .32s var(--ease-smooth), border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth); }
-.composer-shell:focus-within { border-color: var(--accent); box-shadow: none; }
-.composer-input { border: 0 !important; background: transparent !important; box-shadow: none !important; border-radius: var(--radius-lg) !important; }
-.composer-input:focus { outline: none !important; }
+/* Premium AI chat composer: large rounded shell, text on top,
+   toolbar inside at the bottom, attachment tray above the text. */
+.composer-shell { border-radius: 28px; box-shadow: var(--shadow-soft); border-color: var(--border-hairline); transition: box-shadow .32s var(--ease-smooth), border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth); }
+.composer-shell:hover { border-color: var(--brass); }
+.composer-shell:focus-within { border-color: var(--brass); box-shadow: 0 0 0 3px var(--brass-tint), var(--shadow-lift); }
+.composer-input { border: 0 !important; background: transparent !important; box-shadow: none !important; border-radius: 18px !important; scrollbar-width: thin; }
+.composer-input:focus { outline: none !important; box-shadow: none !important; }
+.composer-input::placeholder { color: var(--ink-muted); }
+.composer-toolbar { min-height: 44px; }
+.composer-tool {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border-radius: var(--radius-pill);
+  color: var(--ink-secondary); background: transparent; border: 1px solid transparent;
+  transition: background-color .24s var(--ease-smooth), color .24s var(--ease-smooth), transform .24s var(--ease-smooth);
+}
+.composer-tool:hover { background: var(--bg-surface-muted); color: var(--ink-primary); }
+.composer-tool:active { transform: scale(.96); }
+.composer-tool:focus-within, .composer-tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.composer-send {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border-radius: var(--radius-pill);
+  background: var(--accent); color: var(--on-accent); border: 1px solid transparent;
+  box-shadow: var(--shadow-soft);
+  transition: background-color .24s var(--ease-smooth), color .24s var(--ease-smooth), opacity .24s var(--ease-smooth), transform .24s var(--ease-smooth);
+}
+.composer-send:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
+.composer-send:active:not(:disabled) { transform: scale(.96); }
+.composer-send:disabled { background: var(--bg-surface-muted); color: var(--ink-muted); box-shadow: none; cursor: not-allowed; }
+.composer-hint {
+  font: 500 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .04em; color: var(--ink-muted); padding-left: 6px; white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .composer-shell { border-radius: 24px; }
+  .composer-tool, .composer-send { width: 44px; height: 44px; }
+}
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .overlay-enter { animation: fade-in .28s var(--ease-smooth) both; }
 
@@ -320,3 +352,103 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
 .sam-presence[data-state="milestone"] .sam-presence-dot,
 .sam-presence[data-state="attentive"] .sam-presence-dot,
 .sam-presence[data-state="noticing"] .sam-presence-dot { background: var(--brass); }
+
+/* Gemini home updates: never-blank Sam circle, drop state,
+   privacy line, sidebar entry dots. Avatar unchanged. */
+.sam-mark .sam-fallback-plate { z-index: 0; }
+.sam-mark .sam-clip-waiting { opacity: 0 !important; }
+.sam-mark .sam-figure-video { transition: opacity .35s var(--ease-smooth) !important; }
+.composer-shell[data-drop="true"] {
+  border-color: var(--accent) !important;
+  background: var(--accent-tint);
+}
+.composer-drop-cue {
+  font: 600 12px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--accent);
+  text-align: center; padding: 6px 8px 2px;
+}
+.composer-privacy {
+  text-align: center; margin-top: 7px;
+  font: 500 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .06em; color: var(--ink-muted);
+}
+.sidebar-entry-dot {
+  width: 7px; height: 7px; border-radius: var(--radius-pill);
+  background: var(--accent); flex-shrink: 0; display: inline-block;
+}
+.sam-presence[data-cue] .sam-presence-dot { background: var(--brass); }
+.sam-presence[data-cue] .sam-bars span { height: 8px; background: var(--brass); }
+
+/* Gemini-style single pill composer: plus, Ask Sam, quiet Sam
+   selector, mic, send only with content. Expands gracefully to a
+   rounded rectangle for multiline text and attachments. */
+.composer-shell {
+  border-radius: 999px; padding: 6px 8px 6px 10px;
+  box-shadow: var(--shadow-soft);
+  transition: border-radius .38s var(--ease-smooth), box-shadow .32s var(--ease-smooth),
+    border-color .32s var(--ease-smooth), background-color .38s var(--ease-smooth);
+}
+.composer-shell[data-expanded="true"] { border-radius: 30px; padding-top: 10px; }
+.composer-row { display: flex; align-items: center; gap: 4px; min-height: 52px; }
+.composer-shell[data-expanded="true"] .composer-row { align-items: flex-end; }
+.composer-shell[data-expanded="true"] .composer-tool,
+.composer-shell[data-expanded="true"] .composer-sam,
+.composer-shell[data-expanded="true"] .composer-send { margin-bottom: 4px; }
+.composer-input {
+  flex: 1 1 auto; min-width: 0; width: auto;
+  min-height: 44px; max-height: 200px;
+  padding: 10px 8px !important;
+  font-size: 16px !important; line-height: 1.45 !important;
+  resize: none; overflow-y: auto;
+}
+.composer-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 6px 8px; }
+.composer-sam-wrap { position: relative; }
+.composer-sam {
+  display: inline-flex; align-items: center; gap: 7px;
+  min-height: 40px; padding: 8px 10px; border-radius: var(--radius-pill);
+  border: 1px solid transparent; background: transparent;
+  color: var(--ink-secondary); font: 500 14px/1 "Inter", system-ui, sans-serif;
+  cursor: pointer; white-space: nowrap;
+}
+.composer-sam:hover { background: var(--bg-surface-muted); color: var(--ink-primary); }
+.composer-sam-dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--brass); flex-shrink: 0; }
+.composer-sam-menu {
+  position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 40;
+  min-width: 168px; padding: 6px; border: 1px solid var(--border-hairline);
+  border-radius: 20px; background: var(--bg-surface); box-shadow: var(--shadow-lift);
+}
+.composer-sam-menu button {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 10px 12px; border: 0; border-radius: 14px; background: transparent;
+  color: var(--ink-primary); font: 500 14px/1.2 "Inter", system-ui, sans-serif;
+  cursor: pointer; text-align: left;
+}
+.composer-sam-menu button:hover,
+.composer-sam-menu button[aria-checked="true"] { background: var(--bg-surface-muted); }
+.composer-status-line { padding: 2px 14px 6px; }
+.composer-modes {
+  display: flex; justify-content: center; gap: 8px; margin-top: 12px;
+}
+.composer-modes button {
+  min-height: 38px; padding: 8px 18px; border-radius: var(--radius-pill);
+  border: 1px solid transparent; background: transparent;
+  color: var(--ink-secondary); font: 500 14px/1 "Inter", system-ui, sans-serif;
+  cursor: pointer;
+}
+.composer-modes button:hover { background: var(--bg-surface-muted); color: var(--ink-primary); }
+.composer-modes button[data-selected="true"] {
+  background: var(--ink-primary); color: var(--bg-paper);
+  border-color: var(--ink-primary); box-shadow: var(--shadow-soft);
+}
+[data-theme="dark"] .composer-modes button[data-selected="true"] {
+  background: var(--bg-surface-muted); color: var(--ink-primary);
+  border-color: var(--border-hairline);
+}
+@media (max-width: 640px) {
+  .composer-shell { border-radius: 999px; padding: 5px 6px 5px 8px; }
+  .composer-shell[data-expanded="true"] { border-radius: 26px; }
+  .composer-row { min-height: 50px; gap: 2px; }
+  .composer-sam { padding: 8px 6px; gap: 5px; font-size: 13.5px; }
+  .composer-input { padding: 9px 4px !important; font-size: 15.5px !important; }
+  .composer-modes { margin-top: 10px; }
+}

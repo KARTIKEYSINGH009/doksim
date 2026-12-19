@@ -54,12 +54,15 @@ const SAM_STATE_LINE: Record<SamState, string> = {
   returning: "Coming back",
   waving: "Back, hello",
 };
-function SamPresence({ state }: { state: SamState }) {
+function SamPresence({ state, cue }: { state: SamState; cue?: "attach" | "voice" | null }) {
+  const cueWord = cue === "attach" ? "Hand it over" : cue === "voice" ? "Voice" : null;
   return (
-    <span className="sam-presence" data-state={state} role="status" aria-label={`Sam is ${SAM_STATE_LINE[state].toLowerCase()}`}>
+    <span className="sam-presence" data-state={state} data-cue={cue || undefined} role="status" aria-label={`Sam is ${SAM_STATE_LINE[state].toLowerCase()}`}>
       <span aria-hidden="true" className="sam-presence-dot" />
       <span aria-hidden="true" className="sam-bars"><span /><span /><span /></span>
-      {state === "away" ? <span className="sam-status-word">{SAM_STATE_LINE[state]}</span> : <span className="sr-only">{SAM_STATE_LINE[state]}</span>}
+      {state === "away" ? <span className="sam-status-word">{SAM_STATE_LINE[state]}</span>
+        : cueWord ? <span className="sam-status-word">{cueWord}</span>
+        : <span className="sr-only">{SAM_STATE_LINE[state]}</span>}
     </span>
   );
 }
@@ -138,7 +141,13 @@ export function DoksimApp() {
   const [arrived, setArrived] = useState(false);
   const arrivalDone = useRef(false);
   const [talk, setTalk] = useState("");
+  const [composerMode, setComposerMode] = useState<"chat" | "read">("chat");
+  const [samMenuOpen, setSamMenuOpen] = useState(false);
   const [composerFocus, setComposerFocus] = useState(false);
+  const [hoverCue, setHoverCue] = useState<"attach" | "voice" | null>(null);
+  /* Programmatic autofocus must not call Sam back from away;
+     only the visitor typing or clicking does. */
+  const autoFocusRef = useRef(false);
   const [voiceNotice, setVoiceNotice] = useState("");
   const [playing, setPlaying] = useState(false);
   const [noticing, setNoticing] = useState(false);
@@ -222,6 +231,14 @@ export function DoksimApp() {
   const audioWatchdog = useRef<number | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  /* Premium composer auto-grow: textarea expands with content to a
+     calm ceiling, then scrolls inside itself. */
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  });
 
   const [people, setPeople] = useState<Person[]>([]);
   const [personName, setPersonName] = useState("");
@@ -306,6 +323,11 @@ ${callback}` }];
        runs cleanup then re-runs into the arrivalDone guard, so
        clearing here would kill the settle timer for good. */
     window.setTimeout(() => setArrival((a) => (a === "waking" ? "idle" : a)), 2700);
+    /* Keyboard-first on desktop only: autofocus without scroll
+       jump, never pop a phone keyboard on arrival. */
+    if (window.matchMedia("(min-width: 1024px) and (pointer: fine)").matches) {
+      window.setTimeout(() => { autoFocusRef.current = true; composerRef.current?.focus({ preventScroll: true }); }, 90);
+    }
   }, []);
   /* Idle vision: after 25s of real inactivity Sam walks out of the
      circle and the plate sits empty. Never while he is speaking,
@@ -433,7 +455,7 @@ ${callback}` }];
     if (!text) return;
     setTalk("");
     const lines = text.split("\n").filter((l) => l.trim());
-    if (lines.length >= 3 || /^[^:\n]{1,30}:/m.test(text)) {
+    if (composerMode === "read" || lines.length >= 3 || /^[^:\n]{1,30}:/m.test(text)) {
       setComposer(text);
       say("Here, read this.", "Across the desk it goes. Review it first, strike anything you do not want me to see, then I read.");
       setReviewLines(lines.map((l) => ({ text: l, keep: true })));
@@ -533,6 +555,7 @@ ${callback}` }];
   };
   const stageFiles = (files: File[]) => {
     if (!files.length) return;
+    setComposerMode("read");
     callSamBack();
     setPendingAttachments((prev) => {
       const images = prev.filter((a) => a.file.type.startsWith("image/")).length;
@@ -556,6 +579,42 @@ ${callback}` }];
     if (gone?.thumb) URL.revokeObjectURL(gone.thumb);
     return prev.filter((a) => a.id !== id);
   });
+  const clearAttachments = useCallback(() => {
+    setPendingAttachments((prev) => {
+      prev.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
+      return [];
+    });
+  }, []);
+  /* Dragging a file anywhere over the canvas arms the composer
+     drop state; dropping anywhere hands it to Sam. Esc clears a
+     staged attachment from anywhere. */
+  const stageFilesRef = useRef(stageFiles);
+  stageFilesRef.current = stageFiles;
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types || []).includes("Files");
+    const onEnter = (e: DragEvent) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; setDragOver(true); };
+    const onOver = (e: DragEvent) => { if (hasFiles(e)) e.preventDefault(); };
+    const onLeave = (e: DragEvent) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) setDragOver(false); };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); depth = 0; setDragOver(false);
+      stageFilesRef.current(Array.from(e.dataTransfer?.files || []));
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") clearAttachments(); };
+    window.addEventListener("dragenter", onEnter);
+    window.addEventListener("dragover", onOver);
+    window.addEventListener("dragleave", onLeave);
+    window.addEventListener("drop", onDrop);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("dragenter", onEnter);
+      window.removeEventListener("dragover", onOver);
+      window.removeEventListener("dragleave", onLeave);
+      window.removeEventListener("drop", onDrop);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [clearAttachments]);
   const postInputAction = (kind: "inspect" | "draft" | "compare") => {
     if (!pinned || !report) return;
     if (kind === "inspect") {
@@ -679,12 +738,14 @@ ${callback}` }];
         <button type="button" aria-label="Notebook" onClick={() => { setTab("notebook"); goScene("notebook"); setMobileNav(false); }}
           className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M5 4a2 2 0 0 1 2-2h12v18H7a2 2 0 0 0-2 2z" /><path d="M5 18a2 2 0 0 1 2-2h12" /></svg>
-          {!collapsed && <>Notebook{people.length > 0 && <span className="ml-auto text-[11px] text-ink-muted">{people.length}</span>}</>}
+          {!collapsed && <>Notebook{people.length > 0 && <span className="ml-auto inline-flex items-center gap-1.5"><span aria-hidden="true" className="sidebar-entry-dot" /><span className="text-[11px] text-ink-muted">{people.length}</span></span>}</>}
+          {collapsed && people.length > 0 && <span aria-hidden="true" className="sidebar-entry-dot" />}
         </button>
         <button type="button" aria-label="People Sam remembers" onClick={() => { setTab("people"); goScene("notebook"); setMobileNav(false); }}
           className={`w-full flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted ${collapsed ? "justify-center !px-2" : ""}`}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2" /><path d="M3.5 20c.6-3.2 2.7-5 5.5-5s4.9 1.8 5.5 5M16 5.5a3.2 3.2 0 0 1 0 5.6M17.5 15.4c1.7.7 2.7 2.2 3 4.6" /></svg>
-          {!collapsed && <>People{people.length > 0 && <span className="ml-auto text-[11px] text-ink-muted">{people.length}</span>}</>}
+          {!collapsed && <>People{people.length > 0 && <span className="ml-auto inline-flex items-center gap-1.5"><span aria-hidden="true" className="sidebar-entry-dot" /><span className="text-[11px] text-ink-muted">{people.length}</span></span>}</>}
+          {collapsed && people.length > 0 && <span aria-hidden="true" className="sidebar-entry-dot" />}
         </button>
         <div className="relative">
           <button type="button" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}
@@ -716,13 +777,24 @@ ${callback}` }];
     : (composerFocus || talk.trim() || composer.trim()) ? "listening"
     : scene === "review" ? "waiting"
     : arrival;
-  const talkComposer = (id: string, placeholder: string) => (
-    <form onSubmit={sendTalk} aria-label="One bar: talk, paste a thread, drop screenshots or a PDF"
+  const talkComposer = (id: string, placeholder: string) => {
+    const hasContent = Boolean(talk.trim()) || pendingAttachments.length > 0;
+    const expanded = pendingAttachments.length > 0 || talk.includes("\n") || talk.length > 88;
+    const effectivePlaceholder = dragOver ? "Drop to hand Sam"
+      : composerMode === "read" ? "Paste a conversation, or drop screenshots or a PDF"
+      : placeholder;
+    return (
+    <div className="sticky bottom-3 z-20">
+    <form onSubmit={sendTalk} aria-label="Ask Sam: chat, or read a conversation"
+      data-drop={dragOver ? "true" : undefined}
+      data-mode={composerMode}
+      data-expanded={expanded ? "true" : undefined}
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
       onDrop={(e) => { e.preventDefault(); setDragOver(false); stageFiles(Array.from(e.dataTransfer.files)); }}
-      className={`composer-shell sticky bottom-3 z-20 border bg-surface p-1.5 ${dragOver ? "border-accent" : "border-hairline"}`}>
+      className={`composer-shell border bg-surface ${dragOver ? "border-accent" : "border-hairline"}`}>
+      {dragOver && <p className="composer-drop-cue" role="status">Drop to hand Sam</p>}
       {(pendingAttachments.length > 0 || talk.split("\n").filter((l) => l.trim()).length >= 3) && (
-        <div aria-label="Attachment tray" className="flex flex-wrap gap-1.5 px-1.5 pt-1 pb-1.5">
+        <div aria-label="Attachment tray" className="composer-tray">
           {pendingAttachments.map((a) => (
             <span key={a.id} className="inline-flex items-center gap-2 border border-hairline bg-paper rounded-full pl-1.5 pr-1 py-1 text-[12px] max-w-full">
               {a.thumb ? (
@@ -744,34 +816,76 @@ ${callback}` }];
           {pendingAttachments.length > 0 && <span className="composer-status self-center">Press send and Sam reads {pendingAttachments.length === 1 ? "it" : "them"} after your review.</span>}
         </div>
       )}
-      <div className="flex items-end gap-1.5 sm:gap-2">
-        <label className="btn-quiet shrink-0 min-h-[48px] cursor-pointer !px-2.5 sm:!px-3" aria-label="Attach a screenshot for Sam">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.5 8.7" /></svg>
-                    <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
+      <div className="composer-row">
+        <label className="composer-tool shrink-0 cursor-pointer" aria-label="Attach a screenshot for Sam" title="Attach screenshot or PDF"
+          onMouseEnter={() => setHoverCue("attach")} onMouseLeave={() => setHoverCue(null)}
+          onFocus={() => setHoverCue("attach")} onBlur={() => setHoverCue(null)}>
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
             onChange={(e) => { stageFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
         </label>
-        <label className="sr-only" htmlFor={id}>Talk to Sam</label>
-        <textarea id={id} ref={id === "talk-sam" ? composerRef : undefined} rows={1} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
-          onFocus={() => { setComposerFocus(true); callSamBack(); }} onBlur={() => setComposerFocus(false)}
+        <label className="sr-only" htmlFor={id}>Ask Sam</label>
+        <textarea id={id} ref={composerRef} rows={1} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
+          onFocus={() => { setComposerFocus(true); if (autoFocusRef.current) { autoFocusRef.current = false; } else callSamBack(); }}
+          onClick={() => callSamBack()}
+          onBlur={() => setComposerFocus(false)}
           onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); stageFiles(fs); } }}
-          onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendTalk(e); }}
-          placeholder={placeholder}
-          className="field composer-input flex-1 resize-none max-h-[140px] min-h-[48px] !py-2 !px-2.5 sm:!px-4 !text-[14px] sm:!text-[15px] !leading-[1.4]" />
-        <button type="button" className="btn-quiet shrink-0 min-h-[48px] !px-2.5 sm:!px-3" aria-label="Talk to Sam by voice"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sendTalk(e); }
+            if (e.key === "Escape") { clearAttachments(); setSamMenuOpen(false); }
+          }}
+          placeholder={effectivePlaceholder}
+          aria-describedby={`${id}-hint`}
+          className="field composer-input" />
+        <span id={`${id}-hint`} className="sr-only">Enter to send. Shift plus Enter for a new line.</span>
+        <div className="composer-sam-wrap shrink-0">
+          <button type="button" className="composer-sam" aria-label={`Sam mode: ${composerMode === "chat" ? "Chat" : "Read"}. Change mode`}
+            aria-expanded={samMenuOpen} aria-haspopup="menu" onClick={() => setSamMenuOpen(!samMenuOpen)}>
+            <span aria-hidden="true" className="composer-sam-dot" />
+            <span>Sam</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+          </button>
+          {samMenuOpen && (
+            <div role="menu" aria-label="Sam mode" className="composer-sam-menu scene-enter">
+              <button type="button" role="menuitemradio" aria-checked={composerMode === "chat"}
+                onClick={() => { setComposerMode("chat"); setSamMenuOpen(false); composerRef.current?.focus(); }}>
+                <span aria-hidden="true" className="composer-sam-dot" /> Sam · Chat
+              </button>
+              <button type="button" role="menuitemradio" aria-checked={composerMode === "read"}
+                onClick={() => { setComposerMode("read"); setSamMenuOpen(false); composerRef.current?.focus(); }}>
+                <span aria-hidden="true" className="composer-sam-dot" /> Sam · Read
+              </button>
+            </div>
+          )}
+        </div>
+        <button type="button" className="composer-tool shrink-0" aria-label="Talk to Sam by voice" title="Voice"
+          onMouseEnter={() => setHoverCue("voice")} onMouseLeave={() => setHoverCue(null)}
+          onFocus={() => setHoverCue("voice")} onBlur={() => setHoverCue(null)}
           onClick={() => { void checkVoice(); }}>
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
-                  </button>
-        <button type="submit" aria-label="Say it" className="btn-primary shrink-0 !p-0 w-[48px] h-[48px] !rounded-full">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
         </button>
+        {hasContent && (
+          <button type="submit" aria-label="Say it" title="Send" className="composer-send shrink-0 scene-enter">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          </button>
+        )}
       </div>
       {(extracting || voiceNotice || samState === "away") && (
-        <p className="composer-status px-2 pt-1" role="status">
+        <p className="composer-status composer-status-line" role="status">
           {extracting || voiceNotice || "Sam stepped away. Type and he walks back in."}
         </p>
       )}
     </form>
-  );
+    <div className="composer-modes" role="group" aria-label="Composer mode">
+      <button type="button" aria-pressed={composerMode === "chat"} data-selected={composerMode === "chat" ? "true" : undefined}
+        onClick={() => { setComposerMode("chat"); setSamMenuOpen(false); composerRef.current?.focus(); }}>Chat</button>
+      <button type="button" aria-pressed={composerMode === "read"} data-selected={composerMode === "read" ? "true" : undefined}
+        onClick={() => { setComposerMode("read"); setSamMenuOpen(false); composerRef.current?.focus(); }}>Read</button>
+    </div>
+    <p className="composer-privacy">Local device · Reads only what you show</p>
+    </div>
+    );
+  };
 
   return (
     <div className="min-h-[100dvh] bg-paper text-ink lg:flex">
@@ -819,7 +933,7 @@ ${callback}` }];
         <section aria-label="Sam Bennett" className="flex flex-col items-center text-center pt-2">
           <SamMark size={104} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
           <p className="font-serif font-semibold text-[22px] leading-tight mt-3">Sam Bennett</p>
-          <p className="mt-1"><SamPresence state={samState} /></p>
+          <p className="mt-1"><SamPresence state={samState} cue={hoverCue} /></p>
         </section>
 
         <main aria-label="Conversation with Sam" className="flex flex-col gap-4 flex-1 min-w-0 w-full">
@@ -851,6 +965,11 @@ ${callback}` }];
 
           {scene === "sit" && arrived && (
             <>
+              {cases[0] && turns.length <= 2 && (
+                <p aria-label="Sam remembers your last case" className="text-center font-serif italic text-[14.5px] text-ink-secondary scene-enter">
+                  Still holding the thread from {cases[0].label}, {new Date(cases[0].when).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. When you return with an open loop, I will hold it.
+                </p>
+              )}
               {cases[0] && openLoopDismissed !== cases[0].id && (
                 <div aria-label="Still open" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-secondary scene-enter">
                   <span><span className="journal-margin mr-2">Still open</span>{cases[0].label}. Did you send the reply?</span>
@@ -859,7 +978,7 @@ ${callback}` }];
                 </div>
               )}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
-              <div className="mt-auto pt-2">{talkComposer("talk-sam", "Message Sam...")}</div>
+              <div className="mt-auto pt-2">{talkComposer("talk-sam", "Ask Sam")}</div>
             </>
           )}
 
@@ -978,7 +1097,7 @@ ${callback}` }];
                 <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft reply</button>
                 <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare earlier note</button>
               </div>
-              {talkComposer("talk-sam-report", "Ask about this thread: draft a reply, what if I say X, check page 2...")}
+              {talkComposer("talk-sam-report", "Ask Sam about this thread")}
             </section>
           )}
 
