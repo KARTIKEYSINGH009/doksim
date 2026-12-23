@@ -1,4 +1,5 @@
 "use client";
+import { doksimSessionId } from "@/lib/session-id";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SamMark } from "./SamMark";
@@ -225,7 +226,7 @@ export function SamVoicePanel({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       streamRef.current = stream;
-      const res = await fetch("/api/voice-session", { method: "POST" });
+      const res = await fetch("/api/voice-session", { method: "POST", headers: { "x-doksim-session": doksimSessionId() } });
       const data = (await res.json().catch(() => ({}))) as {
         ready?: boolean;
         token?: string;

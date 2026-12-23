@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readSession } from "@/lib/auth";
 import { SAM_CHAT_SYSTEM_PROMPT, buildChatUserMessage, sanitizeChatReply } from "@/lib/sam-chat";
-import { serverEnv } from "@/lib/server-env";
+import { generateSamText, hasSamModelKey } from "@/lib/sam-model";
 import {
-  checkRateLimit,
+  checkLimits,
   getClientIp,
+  getSessionId,
+  limitMessage,
+  MAX_CHAT_HISTORY_CHARS,
   MAX_CHAT_HISTORY_TURNS,
   MAX_CHAT_MESSAGE_CHARS,
+  MAX_CHAT_OUTPUT_TOKENS,
+  MAX_READ_SUMMARY_CHARS,
   MAX_TRANSCRIPT_CHARS,
 } from "@/lib/rate-limit";
 
@@ -36,15 +42,19 @@ function parseHistory(value: unknown): ChatTurn[] | null {
 }
 
 export async function POST(req: NextRequest) {
+  const user = readSession(req);
+  if (!user) {
+    return NextResponse.json(
+      { error: "unauthorized", message: "Sign in with Google first. Sam only works for signed-in guests." },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`chat:${ip}`, 30, 10 * 60 * 1000);
+  const rl = checkLimits("chat", ip, getSessionId(req), user.sub);
   if (!rl.allowed) {
     return NextResponse.json(
-      {
-        error: "rate_limited",
-        message: "Too many messages in a short window. Sit with the last one a moment, then ask again.",
-      },
-      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } }
+      { error: "rate_limited", reason: rl.reason, message: limitMessage("chat", rl) },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds), "Cache-Control": "no-store" } }
     );
   }
 
@@ -76,6 +86,12 @@ export async function POST(req: NextRequest) {
   }
 
   const history = parseHistory(body.history);
+  if (history && history.reduce((n, t) => n + t.content.length, 0) > MAX_CHAT_HISTORY_CHARS) {
+    return NextResponse.json(
+      { error: "history_too_long", message: "That history is too long for one reply. Start a new conversation and bring the one thread that matters." },
+      { status: 413 }
+    );
+  }
   if (!history) {
     return NextResponse.json(
       { error: "invalid_history", message: "Conversation history was malformed." },
@@ -91,11 +107,9 @@ export async function POST(req: NextRequest) {
       { status: 413 }
     );
   }
-  const readSummary = typeof body.readSummary === "string" ? body.readSummary.trim().slice(0, 4000) : "";
+  const readSummary = typeof body.readSummary === "string" ? body.readSummary.trim().slice(0, MAX_READ_SUMMARY_CHARS) : "";
 
-  const keyName = ["GROQ", "API", "KEY"];
-  const apiKey = serverEnv(...keyName);
-  if (!apiKey) {
+  if (!hasSamModelKey()) {
     return NextResponse.json(
       {
         error: "missing_key",
@@ -106,62 +120,29 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const model = serverEnv("GROQ", "MODEL") || "llama-3.3-70b-versatile";
   const userMessage = buildChatUserMessage({ message, pinnedTranscript, readSummary });
-
-  try {
-    const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.55,
-        max_tokens: 520,
-        messages: [
-          { role: "system", content: SAM_CHAT_SYSTEM_PROMPT },
-          ...history,
-          { role: "user", content: userMessage },
-        ],
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
-
-    if (!groqRes.ok) {
-      return NextResponse.json(
-        { error: "upstream_error", message: "Sam's reply did not come through cleanly. Try again." },
-        { status: 502 }
-      );
-    }
-
-    const data = (await groqRes.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = data.choices?.[0]?.message?.content;
-    const reply = raw ? sanitizeChatReply(raw) : "";
-    if (!reply) {
-      return NextResponse.json(
-        { error: "empty_response", message: "Sam's reply did not come through cleanly. Try again." },
-        { status: 502 }
-      );
-    }
-
+  const result = await generateSamText({
+    system: SAM_CHAT_SYSTEM_PROMPT,
+    history,
+    user: userMessage,
+    temperature: 0.55,
+    maxTokens: MAX_CHAT_OUTPUT_TOKENS,
+  });
+  const reply = result ? sanitizeChatReply(result.text) : "";
+  if (!reply) {
     return NextResponse.json(
-      { reply, mode: "live" },
-      {
-        status: 200,
-        headers: {
-          "Cache-Control": "no-store",
-          "X-RateLimit-Remaining": String(rl.remaining),
-        },
-      }
-    );
-  } catch {
-    return NextResponse.json(
-      { error: "network_error", message: "Sam's reply did not come through cleanly. Try again." },
+      { error: "upstream_error", message: "Sam's reply did not come through cleanly. Try again." },
       { status: 502 }
     );
   }
+  return NextResponse.json(
+    { reply, mode: "live", provider: result?.provider },
+    {
+      status: 200,
+      headers: {
+        "Cache-Control": "no-store",
+        "X-RateLimit-Remaining": String(rl.remaining),
+      },
+    }
+  );
 }

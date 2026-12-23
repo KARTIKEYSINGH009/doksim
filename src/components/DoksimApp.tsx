@@ -9,6 +9,7 @@ import { extractFiles } from "@/lib/extract-files";
 import { CaseDrawer } from "./CaseDrawer";
 import { SamMark, SAM_STATES, type SamState } from "./SamMark";
 import { SamVoicePanel } from "./SamVoicePanel";
+import { doksimSessionId } from "@/lib/session-id";
 import type { VoiceStatus } from "@/lib/live-voice";
 
 /* Sam's room, v3. One continuous thread, Sam beside you,
@@ -133,6 +134,30 @@ function makeDrafts(want: string): Array<{ tone: string; text: string }> {
 
 export function DoksimApp() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [auth, setAuth] = useState<
+    | { state: "loading" }
+    | { state: "setup" }
+    | { state: "guest" }
+    | { state: "user"; user: { name: string; email: string; picture?: string } }
+  >({ state: "loading" });
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: { configured?: boolean; user?: { name: string; email: string; picture?: string } | null }) => {
+        if (!alive) return;
+        if (!data.configured) setAuth({ state: "setup" });
+        else if (data.user) setAuth({ state: "user", user: data.user });
+        else setAuth({ state: "guest" });
+      })
+      .catch(() => { if (alive) setAuth({ state: "guest" }); });
+    return () => { alive = false; };
+  }, []);
+  const signOut = async () => {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    setAuth({ state: "guest" });
+    setMobileNav(false);
+  };
   const [scene, setScene] = useState<Scene>("sit");
   const [tab, setTab] = useState<Tab>("today");
   const [turns, setTurns] = useState<Turn[]>([
@@ -479,7 +504,7 @@ ${callback}` }];
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
         body: JSON.stringify({
           message: userText,
           history,
@@ -487,9 +512,11 @@ ${callback}` }];
           readSummary: scene === "report" ? readSummary : "",
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string; message?: string };
       if (res.ok && data.reply) {
         commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.reply!, pending: false } : t));
+      } else if (res.status === 429 && data.message) {
+        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.message!, pending: false } : t));
       } else {
         commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: fallback, pending: false, local: true } : t));
       }
@@ -751,7 +778,7 @@ ${callback}` }];
     try {
       const res = await fetch("/api/read", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
         body: JSON.stringify({
           transcript, targetName: mask ? "" : targetName, contextType, userHunch,
           register: { primaryAxis: "BOLD", edgeAxis: "BLUNT", directAxis: "DIRECT", trustAxis: userHunch.trim() ? "TESTING" : "TRUSTING" },
@@ -854,11 +881,32 @@ ${callback}` }];
                 className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
                 <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
               </button>
-              <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device. No account, no sync yet.</p>
+              <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device. Your Google account only opens the door.</p>
               <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
             </div>
           )}
         </div>
+        {auth.state === "user" && (
+          <div className={`flex items-center gap-2.5 rounded-[16px] px-3 py-2.5 ${collapsed ? "justify-center !px-2" : ""}`} aria-label="Your account">
+            {auth.user.picture ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={auth.user.picture} alt="" width={26} height={26} className="rounded-full shrink-0" referrerPolicy="no-referrer" />
+            ) : (
+              <span aria-hidden="true" className="w-[26px] h-[26px] rounded-full bg-accent text-white flex items-center justify-center text-[12px] font-bold shrink-0">
+                {auth.user.name.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            {!collapsed && (
+              <>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-semibold truncate">{auth.user.name}</span>
+                  <span className="block text-[11px] text-ink-muted truncate">{auth.user.email}</span>
+                </span>
+                <button type="button" onClick={signOut} className="btn-quiet !px-2 !py-1 text-[12px] shrink-0">Sign out</button>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -988,6 +1036,39 @@ ${callback}` }];
     </div>
     );
   };
+
+  if (auth.state !== "user") {
+    return (
+      <div className="app-shell bg-paper text-ink flex items-center justify-center px-4">
+        <main className="w-full max-w-[420px] text-center space-y-5 scene-enter" aria-label="Sign in to Doksim">
+          <p className="font-serif font-bold text-[28px] tracking-tight">Doksim</p>
+          <p className="font-serif text-[19px] leading-snug">
+            {auth.state === "setup"
+              ? "Sam's door is not fitted yet."
+              : auth.state === "loading"
+                ? "Sam is checking the door."
+                : "I am Sam. Sign in, and show me the conversation you keep rereading."}
+          </p>
+          {auth.state === "setup" && (
+            <p className="text-[13.5px] leading-relaxed text-ink-muted">
+              Google sign-in is not configured on the server yet, so the office stays closed
+              rather than open to everyone. Add the Google keys in Vercel, then redeploy.
+            </p>
+          )}
+          {auth.state === "guest" && (
+            <>
+              <a href="/api/auth/google"
+                className="inline-flex items-center justify-center gap-2.5 rounded-full border border-hairline bg-surface px-6 py-3 text-[15px] font-semibold shadow-[var(--shadow-soft)] hover:border-accent">
+                <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
+                Continue with Google
+              </a>
+              <p className="text-[12.5px] text-ink-muted">Google sign-in only. Sam reads only what you show him.</p>
+            </>
+          )}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="app-shell bg-paper text-ink flex" data-desk-open={deskOpen ? "true" : undefined} data-started={started ? "true" : undefined}>

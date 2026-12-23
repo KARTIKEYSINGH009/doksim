@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readSession } from "@/lib/auth";
 import { SAM_V1_3_SYSTEM_PROMPT, buildUserReadMessage } from "@/lib/sam-prompt";
 import { validateAndSanitizeRead } from "@/lib/validate-read";
-import { serverEnv } from "@/lib/server-env";
+import { generateSamText, hasSamModelKey } from "@/lib/sam-model";
 import {
-  checkRateLimit,
+  checkLimits,
+  getSessionId,
+  limitMessage,
   MAX_HUNCH_CHARS,
+  MAX_READ_OUTPUT_TOKENS,
   MAX_TRANSCRIPT_CHARS,
 } from "@/lib/rate-limit";
 
@@ -17,18 +21,21 @@ function getClientIp(req: NextRequest): string {
 }
 
 export async function POST(req: NextRequest) {
+  const user = readSession(req);
+  if (!user) {
+    return NextResponse.json(
+      { error: "unauthorized", message: "Sign in with Google first. Sam only works for signed-in guests." },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const ip = getClientIp(req);
-  const rl = checkRateLimit(ip);
+  const rl = checkLimits("read", ip, getSessionId(req), user.sub);
   if (!rl.allowed) {
     return NextResponse.json(
-      {
-        error: "rate_limited",
-        message:
-          "Too many reads in a short window. Let the flat white sit for a few minutes and try again.",
-      },
+      { error: "rate_limited", reason: rl.reason, message: limitMessage("read", rl) },
       {
         status: 429,
-        headers: { "Retry-After": String(rl.retryAfterSeconds) },
+        headers: { "Retry-After": String(rl.retryAfterSeconds), "Cache-Control": "no-store" },
       }
     );
   }
@@ -45,7 +52,7 @@ export async function POST(req: NextRequest) {
 
   const transcript = typeof body.transcript === "string" ? body.transcript.trim() : "";
   const targetName = typeof body.targetName === "string" ? body.targetName.trim().slice(0, 80) : "";
-  const contextType = typeof body.contextType === "string" ? body.contextType.trim() : "other";
+  const contextType = typeof body.contextType === "string" ? body.contextType.trim().slice(0, 40) : "other";
   const userHunch = typeof body.userHunch === "string" ? body.userHunch.trim() : "";
   const register =
     body.register && typeof body.register === "object"
@@ -84,19 +91,17 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const apiKey = serverEnv("GROQ", "API", "KEY");
-  if (!apiKey) {
+  if (!hasSamModelKey()) {
     return NextResponse.json(
       {
         error: "missing_key",
         message:
-          "Live reading is not connected on this preview yet (GROQ_API_KEY is not configured in environment variables). You can inspect the offline canon sample below instead.",
+          "Live reading is not connected on this preview yet. You can inspect the offline canon sample below instead.",
       },
       { status: 503 }
     );
   }
 
-  const model = serverEnv("GROQ", "MODEL") || "llama-3.3-70b-versatile";
   const userMessage = buildUserReadMessage({
     transcript,
     targetName,
@@ -105,54 +110,27 @@ export async function POST(req: NextRequest) {
     register,
   });
 
-  try {
-    const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        max_tokens: 2200,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: SAM_V1_3_SYSTEM_PROMPT },
-          { role: "user", content: userMessage },
-        ],
-      }),
-    });
-
-    if (!groqRes.ok) {
-      return NextResponse.json(
-        {
-          error: "upstream_error",
-          message: "Sam's read did not come through cleanly. Try again.",
-        },
-        { status: 502 }
-      );
-    }
-
-    const data = (await groqRes.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = data.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      return NextResponse.json(
-        {
-          error: "empty_response",
-          message: "Sam's read did not come through cleanly. Try again.",
-        },
-        { status: 502 }
-      );
-    }
-
-    const parsed = JSON.parse(rawContent) as Record<string, unknown>;
-    const sanitized = validateAndSanitizeRead(parsed, transcript);
-
+  const result = await generateSamText({
+    system: SAM_V1_3_SYSTEM_PROMPT,
+    user: userMessage,
+    temperature: 0.2,
+    maxTokens: MAX_READ_OUTPUT_TOKENS,
+    json: true,
+  });
+  if (!result) {
     return NextResponse.json(
-      { read: sanitized, mode: "live" },
+      {
+        error: "upstream_error",
+        message: "Sam's read did not come through cleanly. Try again.",
+      },
+      { status: 502 }
+    );
+  }
+  try {
+    const parsed = JSON.parse(result.text) as Record<string, unknown>;
+    const sanitized = validateAndSanitizeRead(parsed, transcript);
+    return NextResponse.json(
+      { read: sanitized, mode: "live", provider: result.provider },
       {
         status: 200,
         headers: {
@@ -162,6 +140,7 @@ export async function POST(req: NextRequest) {
       }
     );
   } catch {
+    console.error(`[doksim] read parse failed provider=${result.provider} model=${result.model}`);
     return NextResponse.json(
       {
         error: "parse_or_network_error",

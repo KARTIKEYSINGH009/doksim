@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readSession } from "@/lib/auth";
 import { liveSetup, LIVE_WS } from "@/lib/live-voice";
 import { serverEnv } from "@/lib/server-env";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { checkLimits, getClientIp, getSessionId, limitMessage } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,14 +40,22 @@ async function mintToken(key: string, model: string, voiceName: string): Promise
 }
 
 export async function POST(req: NextRequest) {
+  const user = readSession(req);
+  if (!user) {
+    return NextResponse.json(
+      { ready: false, error: "unauthorized", message: "Sign in with Google first. Sam only talks to signed-in guests." },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const ip = getClientIp(req);
-  const rl = checkRateLimit(`voice:${ip}`, 6, 60_000);
+  const rl = checkLimits("voice", ip, getSessionId(req), user.sub);
   if (!rl.allowed) {
     return NextResponse.json(
       {
         ready: false,
         error: "rate_limited",
-        message: "Too many voice sessions in a minute. Let the last one settle, then try again.",
+        reason: rl.reason,
+        message: limitMessage("voice", rl),
       },
       { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds), "Cache-Control": "no-store" } }
     );
@@ -78,8 +87,10 @@ export async function POST(req: NextRequest) {
         { ready: true, token, model, voiceName, wsUrl: LIVE_WS },
         { status: 200, headers: { "Cache-Control": "no-store" } }
       );
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e);
+    } catch {
+      // Upstream detail stays server-side; it can carry account text.
+      console.error(`[doksim] gemini voice token failed model=${model}`);
+      lastError = "token";
     }
   }
 
@@ -87,7 +98,7 @@ export async function POST(req: NextRequest) {
     {
       ready: false,
       error: "upstream_error",
-      message: `Sam's voice did not come through. Gemini Live token failed: ${lastError}`,
+      message: "Sam's voice did not come through. Try again in a moment.",
     },
     { status: 502, headers: { "Cache-Control": "no-store" } }
   );
