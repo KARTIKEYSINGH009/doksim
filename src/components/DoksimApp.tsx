@@ -395,6 +395,11 @@ export function DoksimApp() {
   const [activeClue, setActiveClue] = useState<string | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const [deskOpen, setDeskOpen] = useState(false);
+  /* One inline Open desk prompt, only on the Sam message created by
+     the read that just finished. Session-only: reopening a case or
+     sending another message clears it; the header Desk button is
+     the lasting way in. */
+  const [deskPromptTurnId, setDeskPromptTurnId] = useState<number | null>(null);
   const sidebarBeforeDesk = useRef<boolean | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
 
@@ -621,6 +626,7 @@ ${callback}` }];
     }
   }, [activeCaseId]);
   const say = (userText: string, samText: string) => {
+    setDeskPromptTurnId(null);
     const next = [...turnsRef.current, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }];
     if (!activeCaseId && scene === "sit") ensureChatItem(userText, next);
     commitTurns(next);
@@ -630,6 +636,7 @@ ${callback}` }];
      desk/read card is substituted for a greeting or follow-up. */
   const askSam = async (userText: string) => {
     if (chatPending) return;
+    setDeskPromptTurnId(null);
     const history = turnsRef.current
       .filter((t) => !t.pending)
       .slice(-10)
@@ -827,7 +834,8 @@ ${callback}` }];
     /* Follow-up starts in Chat, never stale Read mode. */
     setComposerMode("chat");
     showMoment("milestone", 5000);
-    const caseTurns = [...turns, { id: tid(), kind: "user" as const, text: "What do you see, Sam?" }, { id: tid(), kind: "sam" as const, text: samLine }];
+    const samTurnId = tid();
+    const caseTurns = [...turns, { id: tid(), kind: "user" as const, text: "What do you see, Sam?" }, { id: samTurnId, kind: "sam" as const, text: samLine }];
     const existing = cases.find((c) => c.id === activeCaseRef.current);
     const derivedTitle = existing?.titleLocked && existing.title
       ? existing.title
@@ -846,6 +854,7 @@ ${callback}` }];
     setCases((prev) => { const next = [item, ...prev.filter((c) => c.id !== item.id)].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
     setReport(titledReport);
     setTurns(caseTurns);
+    setDeskPromptTurnId(samTurnId);
     goScene("report");
   };
   const stageFiles = (files: File[]) => {
@@ -941,22 +950,6 @@ ${callback}` }];
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("pointerdown", onDown); window.removeEventListener("keydown", onKey); };
   }, [uploadMenuOpen, samMenuOpen]);
-  const postInputAction = (kind: "inspect" | "draft" | "compare") => {
-    if (!pinned || !report) return;
-    if (kind === "inspect") {
-      const top = report.read.clues[0];
-      say("Inspect the phrasing.", top
-        ? `Stay with this exact line: “${top.quote}” ${top.why_it_matters} Label: ${top.confidence}${top.is_guess ? ", guess. Possible, not proven." : "."} Open the desk and check the normal reasons too.`
-        : "No single line is strong enough yet. Ask for one clear fact in writing.");
-    } else if (kind === "draft") {
-      void askSam("Draft my reply. Give me the exact reply to copy first. Keep it short, calm, and plain.");
-    } else {
-      const earlier = cases.find((c) => c.id !== activeCaseId && c.report);
-      say("Compare with the earlier note.", earlier
-        ? `Earlier: “${earlier.report!.read.clues[0]?.quote || "no exact line marked"}” Now: “${report.read.clues[0]?.quote || "no exact line marked"}” Compare the change in numbers, time, and who is asking questions. Do not decide from one line. Check the full desk first.`
-        : "No earlier case to compare, and I will not invent a pattern. Save this one. The next thread gives a real comparison.");
-    }
-  };
   const handleFiles = async (files: File[]) => {
     if (!files.length || extracting) return;
     callSamBack();
@@ -1011,7 +1004,7 @@ ${callback}` }];
             data.read.next_move.options[0]
               ? `If you reply, keep it simple: “${data.read.next_move.options[0].text}”`
               : "Wait. Ask for one clear fact before you decide.",
-            "Full breakdown is on the desk when you want it.",
+            "Full breakdown is ready when you want it.",
           ].join("\n"), livePinned);
       }
     } catch {
@@ -1023,7 +1016,7 @@ ${callback}` }];
     setComposerMode("chat");
     activeCaseRef.current = null; setActiveCaseId(null); setEditingCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
     pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
-    setPendingAttachments([]); setDeskOpen(false); sidebarBeforeDesk.current = null; setSidebarOpen(true); setPrefsOpen(false);
+    setPendingAttachments([]); setDeskOpen(false); setDeskPromptTurnId(null); sidebarBeforeDesk.current = null; setSidebarOpen(true); setPrefsOpen(false);
     setTurns([{ id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." }]);
     setTab("today"); goScene("sit"); setMobileNav(false);
     window.setTimeout(() => composerRef.current?.focus(), 60);
@@ -1031,11 +1024,11 @@ ${callback}` }];
   const openCase = (item: CaseItem) => {
     setComposerMode("chat");
     activeCaseRef.current = item.id;
-    setActiveCaseId(item.id); setEditingCaseId(null); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); sidebarBeforeDesk.current = null;
+    setActiveCaseId(item.id); setEditingCaseId(null); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); setDeskPromptTurnId(null); sidebarBeforeDesk.current = null;
     setTurns(item.turns?.length ? item.turns : [
       { id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." },
       { id: tid(), kind: "user", text: "What do you see, Sam?" },
-      { id: tid(), kind: "sam", text: "The read is on the desk. Open it when you need the working, or ask me here." },
+      { id: tid(), kind: "sam", text: "Ask me here, or use Desk in the header when you want the full working." },
     ]);
     setMobileNav(false); setPrefsOpen(false); goScene(item.report ? "report" : "sit");
   };
@@ -1399,15 +1392,15 @@ ${callback}` }];
             <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
           )}
           <div className="ml-auto flex items-center gap-1.5 shrink-0">
-            {report && scene === "report" && (
+            {report && (
               <button type="button" className="btn-secondary !py-2 !px-3.5 !text-[13px]" aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
                 onClick={() => deskOpen ? closeDesk() : openDesk()}>
-                {deskOpen ? "Close desk" : "On the desk"}
+                {deskOpen ? "Close desk" : "Desk"}
               </button>
             )}
             <div className="lg:hidden relative">
-              <button type="button" className="btn-quiet !px-3" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}>
-                Preferences
+              <button type="button" className="btn-quiet !p-2" aria-label="Preferences" aria-expanded={prefsOpen} onClick={() => setPrefsOpen(!prefsOpen)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1" /></svg>
               </button>
               {prefsOpen && (
                 <div role="dialog" aria-label="Preferences" className="absolute right-0 top-full mt-1 z-30 w-[220px] border border-hairline bg-surface rounded-[20px] p-3 space-y-2 scene-enter">
@@ -1452,6 +1445,13 @@ ${callback}` }];
               {turns.map((turn) => turn.kind === "sam" ? (
                 <div key={turn.id} className={`scene-enter max-w-[92%] sm:max-w-[85%] ${turn.id === 1 ? "mx-auto text-center" : ""}`}>
                   <p className="sam-reply whitespace-pre-line">{turn.text}</p>
+                  {turn.id === deskPromptTurnId && report && (
+                    <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px] mt-2.5"
+                      aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
+                      onClick={() => deskOpen ? closeDesk() : openDesk()}>
+                      {deskOpen ? "Close desk" : "Open desk"}
+                    </button>
+                  )}
                   {turn.local && <p className="journal-margin mt-1.5">Local reply · live Sam not connected</p>}
                   {turn.pending && <p className="journal-margin mt-1.5" role="status">Sam is thinking</p>}
                 </div>
@@ -1545,38 +1545,6 @@ ${callback}` }];
                 </button>
                 {isReading && <span className="composer-status self-center" role="status">Reading the words, not the person.</span>}
                 <button type="button" className="btn-secondary min-h-[52px]" onClick={() => goScene("thread")}>Back to the thread</button>
-              </div>
-            </section>
-          )}
-
-          {scene === "report" && report && (
-            <section aria-label="Sam's read" className="space-y-3 scene-enter">
-              {/* Compact artifact card in the thread. The full dossier
-                  lives only in the right desk drawer, opened on tap. */}
-              <div className="border border-hairline bg-surface rounded-[26px] shadow-[var(--shadow-soft)] p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="eyebrow">On the desk · {report.label}</p>
-                  <span className="status-pill">{report.local ? "Local read, live Sam not connected" : report.offline ? "Offline read" : "Live read"}</span>
-                </div>
-                <p className="sam-reply mt-2.5">{report.read.sam_opening}</p>
-                <p className="text-[12.5px] text-ink-secondary mt-2">
-                  {report.read.clues.length} exact {report.read.clues.length === 1 ? "line" : "lines"}
-                  {pinned ? ` · pinned ${pinned.label}${pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}` : ""}
-                  {report.read.baseline.sufficient ? " · usual style noted" : " · short chat, kept careful"}
-                </p>
-                <div className="flex flex-wrap items-center gap-2 mt-3">
-                  <button type="button" className="btn-primary !py-2.5 !px-5 !text-[13.5px]"
-                    aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
-                    onClick={() => deskOpen ? closeDesk() : openDesk()}>
-                    {deskOpen ? "Close desk" : "Open desk"}
-                  </button>
-                  <span className="text-[12.5px] text-ink-muted">Exact lines, simple meaning, next step.</span>
-                </div>
-              </div>
-              <div aria-label="Next with Sam" className="flex flex-wrap gap-1.5">
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("inspect")}>Check exact lines</button>
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft my reply</button>
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare old case</button>
               </div>
             </section>
           )}
