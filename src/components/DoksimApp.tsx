@@ -137,18 +137,20 @@ export function DoksimApp() {
   const [auth, setAuth] = useState<
     | { state: "loading" }
     | { state: "setup" }
-    | { state: "guest" }
+    | { state: "guest"; error?: string }
     | { state: "user"; user: { name: string; email: string; picture?: string } }
   >({ state: "loading" });
+  const [authRedirecting, setAuthRedirecting] = useState(false);
   useEffect(() => {
     let alive = true;
     fetch("/api/auth/me", { cache: "no-store" })
       .then((r) => r.json())
       .then((data: { configured?: boolean; user?: { name: string; email: string; picture?: string } | null }) => {
         if (!alive) return;
-        if (!data.configured) setAuth({ state: "setup" });
+        const authParam = new URLSearchParams(window.location.search).get("auth");
+        if (!data.configured || authParam === "setup") setAuth({ state: "setup" });
         else if (data.user) setAuth({ state: "user", user: data.user });
-        else setAuth({ state: "guest" });
+        else setAuth({ state: "guest", error: authParam === "failed" ? "Google sign-in did not finish. Nothing was changed. Try again when ready." : undefined });
       })
       .catch(() => { if (alive) setAuth({ state: "guest" }); });
     return () => { alive = false; };
@@ -1038,39 +1040,62 @@ ${callback}` }];
   };
 
   if (auth.state !== "user") {
+    const authBusy = auth.state === "loading" || authRedirecting;
     return (
-      <div className="app-shell bg-paper text-ink flex items-center justify-center px-4">
-        <main className="w-full max-w-[420px] text-center space-y-5 scene-enter" aria-label="Sign in to Doksim">
-          <p className="font-serif font-bold text-[28px] tracking-tight">Doksim</p>
-          <p className="font-serif text-[19px] leading-snug">
-            {auth.state === "setup"
-              ? "Sam's door is not fitted yet."
-              : auth.state === "loading"
-                ? "Sam is checking the door."
-                : "I am Sam. Sign in, and show me the conversation you keep rereading."}
-          </p>
-          {auth.state === "setup" && (
-            <p className="text-[13.5px] leading-relaxed text-ink-muted">
-              Google sign-in is not configured on the server yet, so the office stays closed
-              rather than open to everyone. Add the Google keys in Vercel, then redeploy.
+      <div className="app-shell auth-shell bg-paper text-ink">
+        <header className="auth-topbar">
+          <p className="auth-wordmark">Doksim</p>
+          <button type="button" className="auth-theme" onClick={toggleTheme}
+            aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}>
+            {theme === "light" ? "Dark" : "Light"}
+          </button>
+        </header>
+        <main className="auth-layout scene-enter" aria-label="Sign in to Doksim">
+          <section className="auth-story" aria-label="Sam Bennett">
+            <div className="auth-sam-wrap">
+              <SamMark size={176} state={authBusy ? "thinking" : "idle"} still label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
+              <span className="auth-presence"><span aria-hidden="true" />Sam Bennett is in</span>
+            </div>
+            <p className="eyebrow">A read is a guess with evidence</p>
+            <h1>Show Sam the conversation you keep rereading.</h1>
+            <p className="auth-lede">Sign in once. Then paste a thread, drop screenshots, or talk it through before you reply.</p>
+            <ul className="auth-trust">
+              <li><strong>Only what you show</strong><span>Sam reads the words you choose to bring.</span></li>
+              <li><strong>Evidence, not verdicts</strong><span>Quotes first. Guess labels, never percentages.</span></li>
+              <li><strong>Your account opens the door</strong><span>Cases and notebook stay on this device.</span></li>
+            </ul>
+          </section>
+          <section className="auth-card" aria-labelledby="auth-title">
+            <p className="eyebrow">Private office</p>
+            <h2 id="auth-title">{auth.state === "setup" ? "Sam's door is not fitted yet." : auth.state === "loading" ? "Sam is checking the door." : "Welcome in."}</h2>
+            <p className="auth-card-copy">
+              {auth.state === "setup"
+                ? "Google sign-in is not configured on the server yet, so the office stays closed rather than open to everyone."
+                : auth.state === "loading"
+                  ? "One moment while Sam checks whether you are already signed in."
+                  : "Continue with Google to use Sam chat, thread reads, and voice. No password to create or remember."}
             </p>
-          )}
-          {auth.state === "guest" && (
-            <>
-              <a href="/api/auth/google"
-                className="inline-flex items-center justify-center gap-2.5 rounded-full border border-hairline bg-surface px-6 py-3 text-[15px] font-semibold shadow-[var(--shadow-soft)] hover:border-accent">
-                <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
-                Continue with Google
+            {auth.state === "guest" && auth.error && (
+              <p className="auth-error" role="alert">{auth.error}</p>
+            )}
+            {auth.state === "guest" && (
+              <a href="/api/auth/google" aria-disabled={authRedirecting || undefined}
+                onClick={(e) => { if (authRedirecting) e.preventDefault(); else setAuthRedirecting(true); }}
+                className={`auth-google ${authRedirecting ? "auth-google-busy" : ""}`}>
+                {authRedirecting ? <span className="auth-spinner" aria-hidden="true" /> : (
+                  <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.3-2.3 4.3-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
+                )}
+                {authRedirecting ? "Opening Google..." : "Continue with Google"}
               </a>
-              <p className="text-[12.5px] text-ink-muted">Google sign-in only. Sam reads only what you show him.</p>
-            </>
-          )}
-          <p className="text-[12.5px] text-ink-muted">
-            <a href="/privacy" className="underline decoration-hairline underline-offset-4 hover:text-accent">Privacy Policy</a>
-            {" · "}
-            <a href="/terms" className="underline decoration-hairline underline-offset-4 hover:text-accent">Terms of Service</a>
-          </p>
+            )}
+            {auth.state === "loading" && (
+              <div className="auth-loading" role="status"><span className="auth-spinner" aria-hidden="true" />Checking your session</div>
+            )}
+            <div className="auth-divider"><span>Google sign-in only</span></div>
+            <p className="auth-fineprint">By continuing, you agree to the <a href="/terms">Terms of Service</a> and acknowledge the <a href="/privacy">Privacy Policy</a>. Sam never sends a reply for you.</p>
+          </section>
         </main>
+        <footer className="auth-footer">Doksim · Sam reads only what you show him</footer>
       </div>
     );
   }
