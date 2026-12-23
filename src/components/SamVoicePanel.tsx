@@ -480,7 +480,7 @@ export function SamVoicePanel({
           <div ref={linesRef} aria-label="Voice transcript" className="voice-lines mt-4">
             {lines.length ? (
               lines.map((line, i) => (
-                <p key={i} className={line.who === "Sam" ? "font-serif text-[15px] leading-relaxed" : "text-[13.5px] text-ink-secondary leading-relaxed"}>
+                <p key={i} className={line.who === "Sam" ? "sam-reply !text-[15px]" : "text-[13.5px] text-ink-secondary leading-relaxed"}>
                   <span className="journal-margin mr-2">{line.who}</span>
                   {line.text}
                 </p>

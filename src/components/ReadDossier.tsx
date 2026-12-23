@@ -148,7 +148,7 @@ export function ReadDossier({
             </button>
           )}
         </div>
-        <p className="font-serif text-[19px] sm:text-[21px] leading-[1.5] text-ink">
+        <p className="sam-reply !text-[17px] sm:!text-[18px]">
           {read.sam_opening}
         </p>
         {read.baseline.caution && (
@@ -197,7 +197,7 @@ export function ReadDossier({
           <h3 className="font-serif font-semibold text-[17px]">What you do next</h3>
           {read.next_move.options[0] ? (
             <>
-              <p className="mt-1.5 text-[14px] leading-relaxed">Copy this: <span className="font-serif text-[16px]">“{read.next_move.options[0].text}”</span></p>
+              <p className="mt-1.5 text-[14px] leading-relaxed">Copy this: <span className="sam-reply !text-[16px]">“{read.next_move.options[0].text}”</span></p>
               <button type="button" className="btn-primary !px-4 !py-2.5 !text-[13px] mt-3"
                 onClick={async () => { try { await navigator.clipboard.writeText(read.next_move.options[0].text); setCopiedReply(0); } catch { setCopiedReply(null); } }}>
                 {copiedReply === 0 ? "Copied" : "Copy this reply"}
@@ -343,7 +343,7 @@ export function ReadDossier({
                         </span>
                       )}
                     </div>
-                    <blockquote className="font-serif text-[16.5px] leading-snug text-ink border-l border-accent pl-3 my-1">
+                    <blockquote className="sam-reply text-ink border-l border-accent pl-3 my-1">
                       &ldquo;{clue.quote}&rdquo;
                     </blockquote>
                     <p className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">
@@ -370,7 +370,7 @@ export function ReadDossier({
                       <span className="font-mono text-[11px] text-accent pt-0.5">
                         0{idx + 1}
                       </span>
-                      <p className="font-serif text-[17px] leading-snug text-ink">
+                      <p className="sam-reply text-ink">
                         {opt.text}
                       </p>
                     </div>

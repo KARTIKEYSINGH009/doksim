@@ -567,3 +567,16 @@ html, body { height: 100%; overflow: hidden; }
  .auth-card{padding:24px 20px}.auth-card h2{font-size:31px;margin:9px 0 10px}
  .auth-google{margin-top:20px}.auth-divider{margin:20px 0 14px}
 }
+
+/* Sam replies: clean readable sans, like a normal chat.
+   Serif stays for logo and headings only. */
+.sam-reply {
+  font-family: Inter, ui-sans-system, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15.5px;
+  line-height: 1.65;
+  letter-spacing: -0.005em;
+  color: var(--ink-primary);
+}
+@media (min-width: 640px) {
+  .sam-reply { font-size: 16px; }
+}

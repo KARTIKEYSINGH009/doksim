@@ -393,7 +393,6 @@ export function DoksimApp() {
   const [deskOpen, setDeskOpen] = useState(false);
   const sidebarBeforeDesk = useRef<boolean | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
-  const [openLoopDismissed, setOpenLoopDismissed] = useState<string | null>(null);
 
   const [unlockedFiles, setUnlockedFiles] = useState<string[]>(["collins-street"]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1123,7 +1122,6 @@ ${callback}` }];
   const started = turns.length > 1 || scene !== "sit" || Boolean(report);
   const activeItem = cases.find((c) => c.id === activeCaseId) || null;
   const activeTitle = activeItem ? caseTitle(activeItem) : report ? deriveTopicTitle({ text: pinned?.transcript || "", report, label: report.label }) : "";
-  const latestCase = cases.find((c) => c.report) || null;
   useEffect(() => {
     if ((scene === "sit" || scene === "report") && turns.length > 1) scrollThreadBottom();
   }, [turns.length, scene, scrollThreadBottom]);
@@ -1220,18 +1218,12 @@ ${callback}` }];
           </button>
         )}
       </div>
-      {(extracting || voiceNotice || samState === "away") && (
+      {(extracting || voiceNotice) && (
         <p className="composer-status composer-status-line" role="status">
-          {extracting || voiceNotice || "Sam stepped away. Type and he walks back in."}
+          {extracting || voiceNotice}
         </p>
       )}
     </form>
-    <div className="composer-modes" role="group" aria-label="Composer mode">
-      <button type="button" aria-pressed={composerMode === "chat"} data-selected={composerMode === "chat" ? "true" : undefined}
-        onClick={() => { setComposerMode("chat"); setSamMenuOpen(false); composerRef.current?.focus(); }}>Chat</button>
-      <button type="button" aria-pressed={composerMode === "read"} data-selected={composerMode === "read" ? "true" : undefined}
-        onClick={() => { setComposerMode("read"); setSamMenuOpen(false); composerRef.current?.focus(); }}>Read</button>
-    </div>
     <p className="composer-privacy">Local device · Reads only what you show</p>
     </div>
     );
@@ -1387,14 +1379,14 @@ ${callback}` }];
             <section aria-label="Conversation with Sam" className="space-y-4">
               {turns.map((turn) => turn.kind === "sam" ? (
                 <div key={turn.id} className={`scene-enter max-w-[92%] sm:max-w-[85%] ${turn.id === 1 ? "mx-auto text-center" : ""}`}>
-                  <p className="font-serif text-[16px] sm:text-[17px] leading-[1.55] whitespace-pre-line">{turn.text}</p>
+                  <p className="sam-reply whitespace-pre-line">{turn.text}</p>
                   {turn.local && <p className="journal-margin mt-1.5">Local reply · live Sam not connected</p>}
                   {turn.pending && <p className="journal-margin mt-1.5" role="status">Sam is thinking</p>}
                 </div>
               ) : (
                 <div key={turn.id} className="flex justify-end scene-enter">
                   <div className="max-w-[92%] sm:max-w-[85%] bg-accent-tint border border-hairline rounded-[26px] rounded-tr-[12px] px-3.5 sm:px-4 py-2 sm:py-2.5">
-                    <p className="text-[14px] sm:text-[14.5px] leading-[1.45] sm:leading-[1.5]">{turn.text}</p>
+                    <p className="sam-reply">{turn.text}</p>
                   </div>
                 </div>
               ))}
@@ -1403,18 +1395,6 @@ ${callback}` }];
 
           {scene === "sit" && arrived && (
             <>
-              {latestCase && turns.length <= 2 && (
-                <p aria-label="Sam remembers your last case" className="text-center font-serif italic text-[14.5px] text-ink-secondary scene-enter">
-                  Still holding the thread from {caseTitle(latestCase)}, {new Date(latestCase.when).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. When you return with an open loop, I will hold it.
-                </p>
-              )}
-              {latestCase && latestCase.id !== activeCaseId && openLoopDismissed !== latestCase.id && (
-                <div aria-label="Still open" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-secondary scene-enter">
-                  <span><span className="journal-margin mr-2">Still open</span>{caseTitle(latestCase)}. Did you send the reply?</span>
-                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => openCase(latestCase)}>Open case</button>
-                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => setOpenLoopDismissed(latestCase.id)}>Not now</button>
-                </div>
-              )}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
             </>
           )}
@@ -1506,7 +1486,7 @@ ${callback}` }];
                   <p className="eyebrow">On the desk · {report.label}</p>
                   <span className="status-pill">{report.local ? "Local read, live Sam not connected" : report.offline ? "Offline read" : "Live read"}</span>
                 </div>
-                <p className="font-serif text-[16.5px] leading-snug mt-2.5">{report.read.sam_opening}</p>
+                <p className="sam-reply mt-2.5">{report.read.sam_opening}</p>
                 <p className="text-[12.5px] text-ink-secondary mt-2">
                   {report.read.clues.length} exact {report.read.clues.length === 1 ? "line" : "lines"}
                   {pinned ? ` · pinned ${pinned.label}${pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}` : ""}
@@ -1556,7 +1536,7 @@ ${callback}` }];
                         {approvedDraft === i && <span className="status-pill">Approved by you</span>}
                         <span className="source-chip">Source: your own sentence</span>
                       </div>
-                      <p className="font-serif text-[16px] leading-relaxed mt-2.5">{d.text}</p>
+                      <p className="sam-reply mt-2.5">{d.text}</p>
                       <button type="button" className={approvedDraft === i ? "btn-secondary !py-2 !text-[13px] mt-3" : "btn-primary !py-2 !text-[13px] mt-3"}
                         onClick={() => approveDraft(i)}>
                         {approvedDraft === i ? "Copy it again" : "Approve and copy"}
@@ -1616,7 +1596,7 @@ ${callback}` }];
                 <p className="journal-margin">{people.length} {people.length === 1 ? "name" : "names"} in the notebook · patterns offered as questions, never verdicts</p>
               )}
               {people.length === 0 ? (
-                <p className="font-serif text-[15px] leading-relaxed border border-dashed border-hairline rounded-[22px] px-4 py-4">
+                <p className="sam-reply border border-dashed border-hairline rounded-[22px] px-4 py-4">
                   "Blank page. Tell me who keeps showing up in your life, and I will start noticing with you."
                 </p>
               ) : tab === "people" ? (
@@ -1628,8 +1608,8 @@ ${callback}` }];
                       {p.sourceCaseId && cases.some((c) => c.id === p.sourceCaseId) && (
                         <button type="button" className="btn-quiet !px-0 !py-1" onClick={() => { const c = cases.find((x) => x.id === p.sourceCaseId); if (c) openCase(c); }}>Open source case</button>
                       )}
-                      {p.note && <p className="font-serif italic text-[14.5px] text-ink-secondary leading-snug mt-1.5">{p.note}</p>}
-                      {p.mentions >= 2 && <p className="text-[13px] font-serif mt-1.5">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
+                      {p.note && <p className="sam-reply !text-[14.5px] text-ink-secondary mt-1.5">{p.note}</p>}
+                      {p.mentions >= 2 && <p className="sam-reply !text-[13.5px] mt-1.5">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
                       <button type="button" className="btn-quiet !px-0 !py-1 mt-1" aria-label={`Forget ${p.name}`}
                         onClick={() => savePeople(people.filter((x) => x.name !== p.name))}>Forget</button>
                     </article>
@@ -1645,8 +1625,8 @@ ${callback}` }];
                         {p.sourceCaseId && cases.some((c) => c.id === p.sourceCaseId) && (
                           <button type="button" className="btn-quiet !px-0 !py-1" onClick={() => { const c = cases.find((x) => x.id === p.sourceCaseId); if (c) openCase(c); }}>Open source case</button>
                         )}
-                        {p.note && <p className="font-serif italic text-[15px] text-ink-secondary leading-snug mt-1">{p.note}</p>}
-                        {p.mentions >= 2 && <p className="text-[13px] font-serif mt-1">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
+                        {p.note && <p className="sam-reply !text-[15px] text-ink-secondary mt-1">{p.note}</p>}
+                        {p.mentions >= 2 && <p className="sam-reply !text-[13.5px] mt-1">Sam notices: {p.name} keeps returning. Coincidence, or the thread you keep rereading?</p>}
                       </div>
                       <button type="button" className="btn-quiet !py-1 shrink-0" aria-label={`Forget ${p.name}`}
                         onClick={() => savePeople(people.filter((x) => x.name !== p.name))}>Forget</button>
@@ -1745,7 +1725,7 @@ ${callback}` }];
                 onHighlightClues={(ids, primary) => { setHighlighted(ids); setActiveClue(primary ?? null); }}
                 earnedNote={report.note}
                 onOpenCaseFile={(fileId) => { setDrawerFileId(fileId); setDrawerOpen(true); }} />
-              <p className="font-serif italic text-[14px] text-ink-secondary mt-4 pb-2">A read, not a verdict.</p>
+              <p className="sam-reply !text-[14px] text-ink-secondary mt-4 pb-2">A read, not a verdict.</p>
             </div>
           </div>
         )}
