@@ -20,8 +20,8 @@ export const dynamic = "force-dynamic";
 
 /* Sam in conversation. Free talk, and follow-up on the pinned
    transcript when one is on the desk. The model key lives only in
-   server environment variables; when it is missing the client
-   falls back to a local reply that is labelled as local. */
+   server environment variables; failures return an honest error
+   and the client never substitutes a local reply. */
 
 type ChatTurn = { role: "user" | "assistant"; content: string };
 
@@ -114,7 +114,7 @@ export async function POST(req: NextRequest) {
       {
         error: "missing_key",
         mode: "local",
-        message: "Live desk is not connected yet. Sam answers locally, and the reply is labelled as local.",
+        message: "Live Sam chat is not connected on the server yet. No local reply has been substituted.",
       },
       { status: 503, headers: { "Cache-Control": "no-store" } }
     );

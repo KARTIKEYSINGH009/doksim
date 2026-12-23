@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
       {
         error: "missing_key",
         message:
-          "Live reading is not connected on this preview yet. You can inspect the offline canon sample below instead.",
+          "Live reading is not connected on the server yet. No local read has been substituted.",
       },
       { status: 503 }
     );

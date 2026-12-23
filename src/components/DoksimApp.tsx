@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import type { SamReadResponse } from "@/lib/validate-read";
 import { pickEarnedCaseFile, type CaseFileNote } from "@/lib/red-ink-markup";
 import { ReadDossier } from "./ReadDossier";
-import { localRead, followUpReply } from "@/lib/local-read";
 import { extractFiles } from "@/lib/extract-files";
 import { CaseDrawer } from "./CaseDrawer";
 import { SamMark, SAM_STATES, type SamState } from "./SamMark";
@@ -104,19 +103,6 @@ function memoryCallback(people: Person[]): string | null {
     return `Before we start. ${name} is still in my notebook from last time. Is today about ${name} again, or someone new?`;
   }
   return `Before we start. That is the ${ordinalWord(mentions)} time ${name} has come up here. Is today about ${name} again, or someone new?`;
-}
-
-function samReply(text: string, people: Person[]): string {
-  const t = text.toLowerCase();
-  const known = people.find((p) => t.includes(p.name.toLowerCase()));
-  if (known) return `${known.name} again. That name keeps finding its way into this office. Show me the latest words, or tell me what changed since last time.`;
-  if (/lie|lying|lied|bluff|fake|cheat/.test(t)) return "Careful. Lying is the one verdict I will not hand you, because the words rarely carry it and your certainty is doing some of the lifting. Show me the thread. We check for contradiction, together, and I will tell you plainly if it proves nothing.";
-  if (/meeting|call|interview|negotiat|boss|manager/.test(t)) return "Then we prepare. Tell me who you are facing and what feels off, and I will deal you three cards before you walk in. Walking in watching the right thing beats walking in with a speech.";
-  if (/sad|anxious|worried|scared|angry|hurt|lonely|tired/.test(t)) return "Sit a moment. I am not a therapist and I will not pretend otherwise, but I notice things, and right now I notice you came here instead of sending the message you drafted. Show me the words that did this, when you are ready. No rush.";
-  if (/who are you|your story|about you/.test(t)) return "Sam Bennett. I watch what people skim, I remember who keeps coming up, and I say the quiet part plainly. No face on the wall, no verdicts from thin air. Show me some words and judge me by the working.";
-  if (/price|cost|pay|charge|fee/.test(t)) return "I charge one true story. That is the whole price list. The reading itself is free to try, and your words stay yours.";
-  if (/hello|hi\b|hey/.test(t)) return "Hello. You have the look of someone rereading a conversation. Am I wrong? Tell me who it was with, or slide the words across when you are ready.";
-  const last = text.trim().replace(/[.!?]+$/, ""); return `\"${last}.\" Noted. Now the part you skipped: who said what just before that, and which line keeps pulling you back?`;
 }
 
 /* Drafts are built from the visitor's own sentence, in three tones.
@@ -480,10 +466,10 @@ ${callback}` }];
   const say = (userText: string, samText: string) => {
     commitTurns([...turnsRef.current, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }]);
   };
-  /* Sam answers through /api/chat when the live desk is connected.
-     Missing key or a failed call falls back to the local reply,
-     labelled local in the thread. Never faked as live. */
-  const askSam = async (userText: string, fallback: string) => {
+  /* Plain Chat always calls live /api/chat. If live Sam cannot
+     answer, the thread says so plainly; no local reply and no
+     desk/read card is substituted for a greeting or follow-up. */
+  const askSam = async (userText: string) => {
     if (chatPending) return;
     const history = turnsRef.current
       .filter((t) => !t.pending)
@@ -517,13 +503,14 @@ ${callback}` }];
       const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string; message?: string };
       if (res.ok && data.reply) {
         commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.reply!, pending: false } : t));
-      } else if (res.status === 429 && data.message) {
-        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.message!, pending: false } : t));
       } else {
-        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: fallback, pending: false, local: true } : t));
+        const honestError = res.status === 401
+          ? "Your sign-in has expired. Sign in again and I will answer properly."
+          : data.message || "Sam's live reply did not come through cleanly. Try again.";
+        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: honestError, pending: false } : t));
       }
     } catch {
-      commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: fallback, pending: false, local: true } : t));
+      commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: "Sam's live reply did not come through cleanly. Check the connection and try again.", pending: false } : t));
     } finally {
       setChatPending(false);
     }
@@ -572,7 +559,9 @@ ${callback}` }];
     if (!text) return;
     setTalk("");
     const lines = text.split("\n").filter((l) => l.trim());
-    if (composerMode === "read" || lines.length >= 3 || /^[^:\n]{1,30}:/m.test(text)) {
+    /* Chat stays chat, even for multiline text or a colon. Only the
+       explicit Read pill (or an attachment) sends words to review. */
+    if (composerMode === "read") {
       setComposer(text);
       say("Here, read this.", "Across the desk it goes. Review it first, strike anything you do not want me to see, then I read.");
       setReviewLines(lines.map((l) => ({ text: l, keep: true })));
@@ -580,7 +569,7 @@ ${callback}` }];
       return;
     }
     if (pinned && report && scene === "report" && !/watch you work|brief me|notebook/i.test(text)) {
-      void askSam(text, followUpReply(text, pinned.transcript, report.read, pinned.pages));
+      void askSam(text);
       return;
     }
     if (/\b(bye|goodbye|see you|good night|gtg)\b/i.test(text)) showMoment("goodbye", 5000);
@@ -589,7 +578,7 @@ ${callback}` }];
     if (/draft|write (a|the) message|help me reply/i.test(text)) { say(text, "Then we write it together. Tell me who it is for and the one true thing you need to say. You approve, you send. I never send anything."); goScene("draft"); return; }
     if (/notebook|who do you remember|people you remember/i.test(text)) { say(text, people.length ? "Open it. Everyone there came from your own words, and you can forget anyone in one tap." : "Blank page so far. I invent no one. Mention someone twice and I will start noticing with you."); goScene("notebook"); return; }
     if (/talk to you|voice|call you|speak to you/i.test(text)) { say(text, "I would like that too. Real voice only, no robot reading my lines. The panel is open; if my voice is not wired today, it will tell you plainly."); openVoice(); return; }
-    void askSam(text, samReply(text, people));
+    void askSam(text);
   };
 
   const submitBrief = () => {
@@ -660,6 +649,8 @@ ${callback}` }];
     return mask ? maskNames(kept, targetName) : kept;
   };
   const openReport = (rep: Report, samLine: string, pinnedOverride?: Pinned | null) => {
+    /* Follow-up starts in Chat, never stale Read mode. */
+    setComposerMode("chat");
     showMoment("milestone", 5000);
     setReport(rep);
     const caseTurns = [...turns, { id: tid(), kind: "user" as const, text: "What do you see, Sam?" }, { id: tid(), kind: "sam" as const, text: samLine }];
@@ -742,7 +733,7 @@ ${callback}` }];
         ? `Stay with this exact line: "${top.quote}" It is marked ${top.confidence}${top.is_guess ? ", guess" : ""}. ${top.why_it_matters} The ordinary explanations sit beside it in the dossier, so we test the phrasing, we do not convict it.`
         : "No single line carries enough weight to inspect alone. That itself is information: ask for one verifiable detail in writing.");
     } else if (kind === "draft") {
-      void askSam("Draft my reply. Two lines, nothing needy in it.", followUpReply("Draft a 2-line response that doesn't sound needy", pinned.transcript, report.read, pinned.pages));
+      void askSam("Draft my reply. Two lines, nothing needy in it.");
     } else {
       const earlier = cases.find((c) => c.id !== activeCaseId);
       say("Compare with the earlier note.", earlier
@@ -788,16 +779,9 @@ ${callback}` }];
       });
       const data = (await res.json()) as { read?: SamReadResponse; message?: string };
       if (!res.ok || !data.read) {
-        if (data.message && /not connected|GROQ|environment/i.test(data.message)) {
-          const read = localRead(transcript, contextType);
-          const localPinned: Pinned = pinned && pinned.transcript.includes(transcript.slice(0, 40)) ? pinned
-            : { label: targetName && !mask ? targetName : "Pasted thread", transcript, pages: [transcript], thumbs: pinned?.thumbs || [] };
-          setPinned(localPinned);
-          openReport({ read, offline: false, local: true, note: null, label: targetName && !mask ? targetName : "Pasted thread" },
-            "My live desk is not connected yet, so this read was made locally on your device and labelled as such. Quotes are exact, inferences are guesses with ordinary explanations beside them. Ask me about it below, or ask me to draft the reply.", localPinned);
-        } else {
-          setNotice("That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
-        }
+        /* Honest failure only. A failed live read never becomes a
+           local-read desk card. Reviewed words stay untouched. */
+        setNotice(data.message || "That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
       } else {
         const note = pickEarnedCaseFile(data.read, contextType, Boolean(userHunch.trim()));
         unlockFile(note.id);
@@ -813,6 +797,7 @@ ${callback}` }];
   };
 
   const newConversation = () => {
+    setComposerMode("chat");
     setActiveCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
     pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
     setPendingAttachments([]); setDeskOpen(false); sidebarBeforeDesk.current = null; setSidebarOpen(true); setPrefsOpen(false);
@@ -821,6 +806,7 @@ ${callback}` }];
     window.setTimeout(() => composerRef.current?.focus(), 60);
   };
   const openCase = (item: CaseItem) => {
+    setComposerMode("chat");
     setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); sidebarBeforeDesk.current = null;
     setTurns(item.turns?.length ? item.turns : [
       { id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." },
@@ -945,7 +931,7 @@ ${callback}` }];
       onDrop={(e) => { e.preventDefault(); setDragOver(false); stageFiles(Array.from(e.dataTransfer.files)); }}
       className={`composer-shell border bg-surface ${dragOver ? "border-accent" : "border-hairline"}`}>
       {dragOver && <p className="composer-drop-cue" role="status">Drop to hand Sam</p>}
-      {(pendingAttachments.length > 0 || talk.split("\n").filter((l) => l.trim()).length >= 3) && (
+      {(pendingAttachments.length > 0 || (composerMode === "read" && talk.split("\n").filter((l) => l.trim()).length >= 3)) && (
         <div aria-label="Attachment tray" className="composer-tray">
           {pendingAttachments.map((a) => (
             <span key={a.id} className="inline-flex items-center gap-2 border border-hairline bg-paper rounded-full pl-1.5 pr-1 py-1 text-[12px] max-w-full">
@@ -959,7 +945,7 @@ ${callback}` }];
                 className="w-6 h-6 rounded-full hover:bg-surface-muted text-ink-secondary" >×</button>
             </span>
           ))}
-          {talk.split("\n").filter((l) => l.trim()).length >= 3 && (
+          {composerMode === "read" && talk.split("\n").filter((l) => l.trim()).length >= 3 && (
             <span className="inline-flex items-center gap-2 border border-dashed border-hairline bg-paper rounded-full px-2.5 py-1.5 text-[12px]">
               Pasted thread · {talk.split("\n").filter((l) => l.trim()).length} lines
               <button type="button" aria-label="Remove pasted thread" onClick={() => setTalk("")} className="w-6 h-6 rounded-full hover:bg-surface-muted text-ink-secondary">×</button>
