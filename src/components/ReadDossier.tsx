@@ -18,6 +18,11 @@ interface ReadDossierProps {
 
 type DossierTab = "read" | "clues" | "next";
 
+function confidenceLabel(level: ConfidenceLevel): string {
+  if (level === "high") return "High · words say it directly";
+  if (level === "medium") return "Medium · two clues agree";
+  return "Low · weak clue";
+}
 function confidenceClass(level: ConfidenceLevel): string {
   if (level === "high") return "border-status-high text-status-high";
   if (level === "medium") return "border-status-medium text-status-medium";
@@ -45,11 +50,11 @@ function ClaimCard({
     >
       <div className="flex flex-wrap items-center gap-2 mb-2 font-mono text-[10px] uppercase tracking-[0.12em]">
         <span className={`px-2.5 py-1 border rounded-full ${confidenceClass(claim.confidence)}`}>
-          {claim.confidence}
+          {confidenceLabel(claim.confidence)}
         </span>
         {claim.is_guess && (
           <span className="px-2.5 py-1 border border-hairline rounded-full text-ink-muted">
-            guess
+            guess · possible, not proven
           </span>
         )}
       </div>
@@ -59,7 +64,7 @@ function ClaimCard({
       {claim.alternative_explanations.length > 0 && (
         <div className="mt-3 pt-2.5 border-t border-hairline">
           <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-ink-muted mb-1.5">
-            Benign alternatives
+            Other normal reasons
           </p>
           <ul className="space-y-1 text-[13px] leading-snug text-ink-secondary">
             {claim.alternative_explanations.map((alt, i) => (
@@ -88,15 +93,16 @@ export function ReadDossier({
 }: ReadDossierProps) {
   const [tab, setTab] = useState<DossierTab>("read");
   const [selectedClaimKey, setSelectedClaimKey] = useState<string | null>(null);
+  const [copiedReply, setCopiedReply] = useState<number | null>(null);
 
   const groups: Array<{
     key: "wants" | "fears" | "hides";
     title: string;
     items: ReadClaim[];
   }> = [
-    { key: "wants", title: "Wants", items: read.the_read.wants },
-    { key: "fears", title: "Fears", items: read.the_read.fears },
-    { key: "hides", title: "What remains unclear", items: read.the_read.hides },
+    { key: "wants", title: "What they may want", items: read.the_read.wants },
+    { key: "fears", title: "What they may worry about", items: read.the_read.fears },
+    { key: "hides", title: "What is still unclear", items: read.the_read.hides },
   ];
 
   const handleClaimClick = (key: string, clueIds: string[]) => {
@@ -121,7 +127,7 @@ export function ReadDossier({
       {!read.baseline.sufficient && (
         <div className="border border-hairline bg-surface-muted rounded-[18px] px-4 py-3">
           <p className="font-mono text-[11px] uppercase tracking-[0.11em] text-ink">
-            Thin ground, so confidence stays capped. Sam will not over-read a short thread.
+            Short chat, so Sam keeps this careful. He will not claim more than the words show.
           </p>
         </div>
       )}
@@ -130,7 +136,7 @@ export function ReadDossier({
       <section className="border-l-2 border-accent pl-4 py-0.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">
-            Sam, across the desk
+            What Sam sees
           </span>
           {onSpeakText && (
             <button
@@ -153,20 +159,58 @@ export function ReadDossier({
       </section>
 
       {/* Baseline: how they normally write, or the thin-ground warning */}
-      <section aria-label="Baseline" className="border border-hairline bg-paper rounded-[20px] px-4 py-3">
-        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">Baseline</p>
+      <section aria-label="How they usually write" className="border border-hairline bg-paper rounded-[20px] px-4 py-3">
+        <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">How they usually write</p>
         {read.baseline.traits.length > 0 ? (
           <ul className="mt-1.5 space-y-1 text-[13.5px] leading-relaxed text-ink-secondary">
             {read.baseline.traits.map((t) => <li key={t}>/ {t}</li>)}
           </ul>
         ) : (
           <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-secondary">
-            No baseline yet. This sample is too short to say how they normally write, so Sam will not invent one.
+            Not enough messages yet. Sam cannot tell how they usually write, so he will not guess that part.
           </p>
         )}
       </section>
 
-      {/* Crisp 3-Tab Archival Ledger */}
+      <section aria-label="Sam summary in plain words" className="space-y-3">
+        <div className="border border-hairline bg-paper rounded-[22px] p-4">
+          <h3 className="font-serif font-semibold text-[17px]">What Sam sees</h3>
+          {read.clues[0] ? (
+            <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
+              Exact line: <span className="text-ink">“{read.clues[0].quote}”</span> {read.clues[0].why_it_matters}
+            </p>
+          ) : <p className="mt-1.5 text-[14px] text-ink-secondary">No exact line is strong enough on its own.</p>}
+        </div>
+        <div className="border border-hairline bg-paper rounded-[22px] p-4">
+          <h3 className="font-serif font-semibold text-[17px]">What it means</h3>
+          <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
+            {read.the_read.wants[0]?.claim || read.the_read.fears[0]?.claim || "Sam does not have enough proof for a clear meaning yet."}
+            {(read.the_read.wants[0]?.is_guess || read.the_read.fears[0]?.is_guess) ? " This is a guess, not proof." : ""}
+          </p>
+          {(read.the_read.wants[0]?.alternative_explanations[0] || read.the_read.fears[0]?.alternative_explanations[0]) && (
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-secondary">
+              Normal reason: {read.the_read.wants[0]?.alternative_explanations[0] || read.the_read.fears[0]?.alternative_explanations[0]}
+            </p>
+          )}
+        </div>
+        <div className="border border-accent bg-accent-tint rounded-[22px] p-4">
+          <h3 className="font-serif font-semibold text-[17px]">What you do next</h3>
+          {read.next_move.options[0] ? (
+            <>
+              <p className="mt-1.5 text-[14px] leading-relaxed">Copy this: <span className="font-serif text-[16px]">“{read.next_move.options[0].text}”</span></p>
+              <button type="button" className="btn-primary !px-4 !py-2.5 !text-[13px] mt-3"
+                onClick={async () => { try { await navigator.clipboard.writeText(read.next_move.options[0].text); setCopiedReply(0); } catch { setCopiedReply(null); } }}>
+                {copiedReply === 0 ? "Copied" : "Copy this reply"}
+              </button>
+            </>
+          ) : <p className="mt-1.5 text-[14px]">Wait. Ask for one clear fact before you decide.</p>}
+        </div>
+        <p className="text-[12.5px] leading-relaxed text-ink-muted px-1">
+          Labels in simple words: low means weak clue. Medium means two clues agree. High means the words say it directly. Guess means possible, not proven.
+        </p>
+      </section>
+
+      {/* Detail tabs in plain words */}
       <div>
         <div
           className="grid grid-cols-3 gap-1 border border-hairline bg-paper rounded-full p-1 text-[13px] font-semibold shadow-[var(--shadow-soft)]"
@@ -183,7 +227,7 @@ export function ReadDossier({
                 : "text-ink-secondary hover:text-ink"
             }`}
           >
-            The Read
+            What it means
           </button>
           <button
             type="button"
@@ -196,7 +240,7 @@ export function ReadDossier({
                 : "text-ink-secondary hover:text-ink"
             }`}
           >
-            Clues ({read.clues.length})
+            Exact lines ({read.clues.length})
           </button>
           <button
             type="button"
@@ -209,7 +253,7 @@ export function ReadDossier({
                 : "text-ink-secondary hover:text-ink"
             }`}
           >
-            Next Move
+            What you do next
           </button>
         </div>
 
@@ -224,12 +268,12 @@ export function ReadDossier({
                   </h3>
                   {group.key === "wants" && (
                     <span className="font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink-muted">
-                      Tap a claim to see its quotes</span>
+                      Tap to see exact lines</span>
                   )}
                 </div>
                 {group.items.length === 0 ? (
                   <p className="text-[13px] text-ink-muted italic border border-hairline bg-paper rounded-[18px] px-4 py-3">
-                    Nothing supported by two independent quotes here.
+                    Not enough exact lines to say this safely.
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -257,14 +301,13 @@ export function ReadDossier({
             {userHunch && userHunch.trim() && (
               <div className="border border-hairline bg-surface-muted rounded-[20px] p-4 space-y-1.5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.13em] text-accent">
-                  Your hunch · Quarantined (never used as evidence)
+                  Your guess · kept aside, not used as proof
                 </p>
                 <p className="text-[13.5px] text-ink line-through decoration-accent/60">
                   &ldquo;{userHunch.trim()}&rdquo;
                 </p>
                 <p className="text-[12.5px] text-ink-secondary">
-                  Sam read the transcript first without trusting this premise. Check
-                  your theory against the verbatim clues below.
+                  Sam read the exact words first. Check your guess against the lines below.
                 </p>
               </div>
             )}
@@ -292,11 +335,11 @@ export function ReadDossier({
                       <span
                         className={`px-2.5 py-1 border rounded-full ${confidenceClass(clue.confidence)}`}
                       >
-                        {clue.confidence}
+                        {confidenceLabel(clue.confidence)}
                       </span>
                       {clue.is_guess && (
                         <span className="px-2.5 py-1 border border-hairline rounded-full text-ink-muted">
-                          guess
+                          guess · possible, not proven
                         </span>
                       )}
                     </div>
@@ -319,7 +362,7 @@ export function ReadDossier({
             {read.next_move.options.length > 0 && (
               <div className="space-y-2.5">
                 <p className="font-mono text-[10.5px] uppercase tracking-[0.13em] text-ink-secondary">
-                  Calm, non-leading questions
+                  Exact replies you can copy
                 </p>
                 {read.next_move.options.map((opt, idx) => (
                   <div key={idx} className="p-4 border border-hairline bg-paper rounded-[20px] space-y-1.5">
@@ -336,6 +379,14 @@ export function ReadDossier({
                         {opt.why}
                       </p>
                     )}
+                    <button type="button" className="ml-6 btn-secondary !px-3.5 !py-2 !text-[12.5px]"
+                      aria-label={`Copy reply ${idx + 1}`}
+                      onClick={async () => {
+                        try { await navigator.clipboard.writeText(opt.text); setCopiedReply(idx); }
+                        catch { setCopiedReply(null); }
+                      }}>
+                      {copiedReply === idx ? "Copied" : "Copy this reply"}
+                    </button>
                   </div>
                 ))}
               </div>
@@ -344,7 +395,7 @@ export function ReadDossier({
             {read.next_move.what_not_to_say.length > 0 && (
               <div className="space-y-2 pt-1">
                 <p className="font-mono text-[10.5px] uppercase tracking-[0.13em] text-ink-muted">
-                  What not to say
+                  Do not say this
                 </p>
                 <ul className="space-y-1.5 text-[13.5px] leading-relaxed text-ink-secondary border border-hairline bg-paper rounded-[20px] p-4">
                   {read.next_move.what_not_to_say.map((line, idx) => (
@@ -360,10 +411,10 @@ export function ReadDossier({
             {read.safety_redactions.length > 0 && (
               <div className="border border-hairline bg-surface-muted rounded-[20px] p-4">
                 <p className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink mb-1">
-                  Refused sensitive traits (logged)
+                  Private topics Sam did not use
                 </p>
                 <p className="text-[13px] text-ink-secondary">
-                  Sam does not infer sensitive traits. Stripped:{" "}
+                  Sam does not guess private topics. Removed:{" "}
                   {read.safety_redactions.join(", ")}.
                 </p>
               </div>
@@ -372,25 +423,25 @@ export function ReadDossier({
         )}
       </div>
 
-      {/* What would change this read */}
-      <section aria-label="What would change this read" className="border border-hairline bg-surface-muted rounded-[24px] p-4 sm:p-5">
+      {/* What could change Sam's mind */}
+      <section aria-label="What could change Sam's mind" className="border border-hairline bg-surface-muted rounded-[24px] p-4 sm:p-5">
         <h3 className="font-mono text-[10.5px] uppercase tracking-[0.13em] text-accent mb-2">
-          What would change this read
+          What could change Sam's mind
         </h3>
         <ul className="space-y-1.5 text-[13.5px] leading-relaxed text-ink-secondary">
           <li className="pl-3.5 relative"><span className="absolute left-0 text-accent">/</span>
             {read.baseline.sufficient
-              ? "A comparable earlier thread from the same person. One chat gives within-thread contrast, not a personal baseline."
-              : "More of the thread. Ground here is thin, so confidence stays capped and Sam will not over-read it."}
+              ? "An older chat from the same person. One chat alone cannot show how they usually write."
+              : "More messages. This chat is short, so Sam keeps every guess careful."}
           </li>
           {read.baseline.caution && (
             <li className="pl-3.5 relative"><span className="absolute left-0 text-accent">/</span>{read.baseline.caution}</li>
           )}
           <li className="pl-3.5 relative"><span className="absolute left-0 text-accent">/</span>
-            Their answer to the calm question in Next Move. A verifiable detail separates the benign alternatives from the read. Your agreement alone never raises confidence.
+            Their answer to your next message. One clear fact can separate a normal reason from Sam's guess. Your agreement alone does not make a guess stronger.
           </li>
           <li className="pl-3.5 relative"><span className="absolute left-0 text-accent">/</span>
-            Context Sam cannot see: timing, money pressure, who else was in the room. Absence in the text is unclear, not concealment.
+            Things Sam cannot see, like timing or pressure at work. Missing words mean unclear. They do not prove hiding.
           </li>
         </ul>
       </section>

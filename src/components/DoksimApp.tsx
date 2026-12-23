@@ -23,7 +23,17 @@ type Report = { read: SamReadResponse; offline: boolean; note: CaseFileNote | nu
 type Pinned = { label: string; transcript: string; pages: string[]; thumbs: string[] };
 type Person = { name: string; note: string; mentions: number; source?: string; sourceCaseId?: string };
 type PendingAttachment = { id: string; file: File; thumb?: string };
-type CaseItem = { id: string; label: string; when: number; report: Report; pinned: Pinned | null; turns: Turn[] };
+type CaseItem = {
+  id: string;
+  label: string;
+  title?: string;
+  titleLocked?: boolean;
+  kind?: "case" | "chat";
+  when: number;
+  report: Report | null;
+  pinned: Pinned | null;
+  turns: Turn[];
+};
 
 const PEOPLE_KEY = "doksim-sam-notebook-v1";
 const FILES_KEY = "doksim_mono_state_v5";
@@ -67,6 +77,95 @@ function SamPresence({ state, cue }: { state: SamState; cue?: "attach" | "voice"
         : <span className="sr-only">{SAM_STATE_LINE[state]}</span>}
     </span>
   );
+}
+
+const GENERIC_TITLES = new Set(["pasted thread", "new conversation", "conversation", "case", "chat", "thread", "untitled"]);
+const TITLE_STOP = new Set("the a an and or but if then else when while of at by for with about into through after over between out against during without before under around among i you he she we they me him her us them my your his its our their mine yours this that these those am is are was were be been being have has had do does did will would shall should can could may might must to from in on as so than too very just not no yes ok okay hi hello hey please tell say said ask asked want wants need needs think thinks feel feels like get got go going come came know really still even also one two sam doksim conversation thread chat message reply read".split(" "));
+function cleanTitle(value: string, max = 46): string {
+  const clean = value.replace(/[*_`#>"“”]/g, "").replace(/\s+/g, " ").replace(/^[\s:;,.!?-]+|[\s:;,.!?-]+$/g, "").trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max + 1);
+  const at = cut.lastIndexOf(" ");
+  return `${cut.slice(0, at > 24 ? at : max).trim()}…`;
+}
+function titleCase(value: string): string {
+  return value.split(" ").map((w) => w.length <= 2 && !/^(ai|hr|pdf)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)).join(" ").replace(/^./, (c) => c.toUpperCase());
+}
+function topicWords(text: string): string[] {
+  const counts = new Map<string, number>();
+  for (const raw of text.toLowerCase().replace(/https?:\/\/\S+/g, " ").match(/[a-z][a-z'-]{2,}/g) || []) {
+    const word = raw.replace(/^'+|'+$/g, "");
+    if (TITLE_STOP.has(word) || word.length < 3) continue;
+    counts.set(word, (counts.get(word) || 0) + 1);
+  }
+  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).map(([w]) => w);
+}
+function namedTopic(text: string): string | null {
+  const t = text.toLowerCase();
+  const rules: Array<[RegExp, string]> = [
+    [/\b(salary|pay raise|compensation|offer letter)\b/, "Salary discussion"],
+    [/\b(bike|motorcycle|scooter)\b.*\b(price|sell|buy|offer|cash|₹|rs\.?|k\b)/, "Bike price negotiation"],
+    [/\b(interview|hiring|recruiter|job offer)\b/, "Interview conversation"],
+    [/\b(invoice|payment|refund|money|price|discount|budget|cost)\b/, "Payment discussion"],
+    [/\b(saturday|sunday|weekend|plans?|meet|dinner|lunch|coffee)\b/, "Plans to confirm"],
+    [/\b(deadline|delivery|delay|late|tomorrow|schedule|meeting|call)\b/, "Timing and deadline"],
+    [/\b(sorry|apology|apologise|apologize|forgive)\b/, "Apology conversation"],
+    [/\b(client|customer|project|proposal|contract)\b/, "Client conversation"],
+    [/\b(exam|study|assignment|college|class)\b/, "Study conversation"],
+    [/\b(love|relationship|breakup|angry|upset|hurt)\b/, "Relationship conversation"],
+  ];
+  return rules.find(([re]) => re.test(t))?.[1] || null;
+}
+function speakersFrom(text: string): string[] {
+  const names: string[] = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^\s*([A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,2})\s*:/);
+    if (!m || /^(you|me|i|sam)$/i.test(m[1]) || names.includes(m[1])) continue;
+    names.push(m[1]);
+    if (names.length >= 2) break;
+  }
+  return names;
+}
+function deriveTopicTitle(input: { text?: string; report?: Report | null; label?: string; fallback?: string }): string {
+  const label = (input.label || "").trim();
+  const text = (input.text || "").trim();
+  const report = input.report;
+  const claim = report?.read.the_read.wants[0]?.claim || report?.read.the_read.fears[0]?.claim || "";
+  const opening = report?.read.sam_opening || "";
+  const clue = report?.read.clues[0]?.quote || "";
+  const corpus = [text, claim, opening, clue].filter(Boolean).join("\n");
+  const named = namedTopic(corpus);
+  const speakers = speakersFrom(text);
+  const person = label && !GENERIC_TITLES.has(label.toLowerCase()) && label.length <= 28 ? label : speakers[0];
+  if (named) return cleanTitle(person && !named.toLowerCase().includes(person.toLowerCase()) ? `${person} · ${named}` : named);
+  const words = topicWords(corpus).slice(0, 4);
+  if (words.length >= 2) return cleanTitle(titleCase(words.join(" ")));
+  if (claim) {
+    const claimTitle = cleanTitle(claim.replace(/^(the other person|they|he|she|this person)\s+(wants|fears|needs|is|seems)\s+/i, ""));
+    if (claimTitle && !GENERIC_TITLES.has(claimTitle.toLowerCase())) return titleCase(claimTitle);
+  }
+  const firstLine = text.split("\n").map((l) => l.replace(/^\s*[^:]{1,32}:\s*/, "").trim()).find((l) => l.length >= 8);
+  if (firstLine) return cleanTitle(titleCase(firstLine.replace(/^(hi|hello|hey)[,!\s]+/i, "")));
+  if (person) return cleanTitle(`${person} conversation`);
+  return input.fallback || "Conversation with Sam";
+}
+function caseTitle(item: CaseItem): string {
+  if (item.title?.trim()) return item.title.trim();
+  if (item.label?.trim() && !GENERIC_TITLES.has(item.label.trim().toLowerCase()) && item.titleLocked) return item.label.trim();
+  return deriveTopicTitle({
+    text: item.pinned?.transcript || item.turns.filter((t) => t.kind === "user").map((t) => t.text).join("\n"),
+    report: item.report,
+    label: item.label,
+    fallback: item.kind === "chat" ? "Conversation with Sam" : "Thread read",
+  });
+}
+function migrateCase(item: CaseItem): CaseItem {
+  const title = caseTitle(item);
+  return {
+    ...item, title, label: title, kind: item.kind || (item.report ? "case" : "chat"),
+    report: item.report ? { ...item.report, label: title } : null,
+    pinned: item.pinned ? { ...item.pinned, label: title } : null,
+  };
 }
 
 function maskNames(text: string, targetName: string): string {
@@ -302,7 +401,11 @@ export function DoksimApp() {
   const [mobileNav, setMobileNav] = useState(false);
   const [cases, setCases] = useState<CaseItem[]>([]);
   const [activeCaseId, setActiveCaseId] = useState<string | null>(null);
+  const activeCaseRef = useRef<string | null>(null);
+  const [editingCaseId, setEditingCaseId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [drawerFileId, setDrawerFileId] = useState<string | null>(null);
+  useEffect(() => { activeCaseRef.current = activeCaseId; }, [activeCaseId]);
 
   useArrivalEffect(() => {
     /* Once only, even under StrictMode's double-invoked effects. */
@@ -324,7 +427,17 @@ export function DoksimApp() {
       }
     } catch { /* fresh office is fine */ }
     if (loadedPeople.length) setPeople(loadedPeople);
-    try { const rawCases = window.localStorage.getItem(CASES_KEY); if (rawCases) { const parsed = JSON.parse(rawCases) as CaseItem[]; if (Array.isArray(parsed)) setCases(parsed.filter((c) => c && c.id && c.report)); } } catch { /* no cases yet */ }
+    try {
+      const rawCases = window.localStorage.getItem(CASES_KEY);
+      if (rawCases) {
+        const parsed = JSON.parse(rawCases) as CaseItem[];
+        if (Array.isArray(parsed)) {
+          const migrated = parsed.filter((c) => c && c.id && (c.report || c.turns?.length)).map(migrateCase);
+          setCases(migrated);
+          window.localStorage.setItem(CASES_KEY, JSON.stringify(migrated));
+        }
+      }
+    } catch { /* no cases yet */ }
     const callback = memoryCallback(loadedPeople);
     if (callback) {
       setTurns((prev) => {
@@ -455,16 +568,59 @@ ${callback}` }];
   const commitTurns = useCallback((next: Turn[]) => {
     turnsRef.current = next;
     setTurns(next);
-    if (activeCaseId) {
+    const currentId = activeCaseRef.current || activeCaseId;
+    if (currentId) {
       setCases((prev) => {
-        const updated = prev.map((c) => c.id === activeCaseId ? { ...c, turns: next } : c);
+        const updated = prev.map((c) => c.id === currentId ? { ...c, turns: next } : c);
         try { window.localStorage.setItem(CASES_KEY, JSON.stringify(updated)); } catch { /* ignore */ }
         return updated;
       });
     }
   }, [activeCaseId]);
+  const persistCases = useCallback((next: CaseItem[]) => {
+    const trimmed = next.slice(0, 30);
+    setCases(trimmed);
+    try { window.localStorage.setItem(CASES_KEY, JSON.stringify(trimmed)); } catch { /* ignore */ }
+    return trimmed;
+  }, []);
+  const ensureChatItem = useCallback((firstUserText: string, nextTurns: Turn[]) => {
+    if (activeCaseId) return activeCaseId;
+    const title = deriveTopicTitle({ text: firstUserText, fallback: "Conversation with Sam" });
+    const item: CaseItem = {
+      id: `chat-${Date.now()}`, label: title, title, kind: "chat", when: Date.now(),
+      report: null, pinned: null, turns: nextTurns,
+    };
+    activeCaseRef.current = item.id;
+    setActiveCaseId(item.id);
+    setCases((prev) => {
+      const next = [item, ...prev].slice(0, 30);
+      try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+    return item.id;
+  }, [activeCaseId]);
+  const renameCase = useCallback((id: string, rawTitle: string) => {
+    const title = cleanTitle(rawTitle, 64);
+    setEditingCaseId(null);
+    if (!title) return;
+    setCases((prev) => {
+      const next = prev.map((c) => c.id === id ? {
+        ...c, title, label: title, titleLocked: true,
+        report: c.report ? { ...c.report, label: title } : null,
+        pinned: c.pinned ? { ...c.pinned, label: title } : null,
+      } : c);
+      try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+    if (activeCaseId === id) {
+      setReport((prev) => prev ? { ...prev, label: title } : prev);
+      setPinned((prev) => prev ? { ...prev, label: title } : prev);
+    }
+  }, [activeCaseId]);
   const say = (userText: string, samText: string) => {
-    commitTurns([...turnsRef.current, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }]);
+    const next = [...turnsRef.current, { id: tid(), kind: "user" as const, text: userText }, { id: tid(), kind: "sam" as const, text: samText }];
+    if (!activeCaseId && scene === "sit") ensureChatItem(userText, next);
+    commitTurns(next);
   };
   /* Plain Chat always calls live /api/chat. If live Sam cannot
      answer, the thread says so plainly; no local reply and no
@@ -476,9 +632,16 @@ ${callback}` }];
       .slice(-10)
       .map((t) => ({ role: t.kind === "user" ? "user" as const : "assistant" as const, content: t.text.slice(0, 2000) }));
     const pendingId = tid();
-    commitTurns([...turnsRef.current,
+    const nextTurns = [...turnsRef.current,
       { id: tid(), kind: "user" as const, text: userText },
-      { id: pendingId, kind: "sam" as const, text: "One moment. Let me look at that properly.", pending: true }]);
+      { id: pendingId, kind: "sam" as const, text: "One moment. I am checking the exact words.", pending: true }];
+    if (!activeCaseId && scene !== "report") {
+      ensureChatItem(userText, nextTurns);
+      turnsRef.current = nextTurns;
+      setTurns(nextTurns);
+    } else {
+      commitTurns(nextTurns);
+    }
     setChatPending(true);
     const readSummary = report
       ? [
@@ -652,14 +815,24 @@ ${callback}` }];
     /* Follow-up starts in Chat, never stale Read mode. */
     setComposerMode("chat");
     showMoment("milestone", 5000);
-    setReport(rep);
     const caseTurns = [...turns, { id: tid(), kind: "user" as const, text: "What do you see, Sam?" }, { id: tid(), kind: "sam" as const, text: samLine }];
-    const item: CaseItem = { id: `case-${Date.now()}`, label: rep.label, when: Date.now(), report: rep, pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, thumbs: [] } : null, turns: caseTurns };
+    const existing = cases.find((c) => c.id === activeCaseRef.current);
+    const derivedTitle = existing?.titleLocked && existing.title
+      ? existing.title
+      : deriveTopicTitle({ text: (pinnedOverride ?? pinned)?.transcript || "", report: rep, label: rep.label, fallback: "Thread read" });
+    const titledReport = { ...rep, label: derivedTitle };
+    const item: CaseItem = {
+      id: existing?.id || `case-${Date.now()}`, label: derivedTitle, title: derivedTitle,
+      titleLocked: existing?.titleLocked, kind: "case", when: existing?.when || Date.now(), report: titledReport,
+      pinned: (pinnedOverride ?? pinned) ? { ...(pinnedOverride ?? pinned)!, label: derivedTitle, thumbs: [] } : null, turns: caseTurns,
+    };
+    activeCaseRef.current = item.id;
     setActiveCaseId(item.id);
     setDeskOpen(false);
     sidebarBeforeDesk.current = null;
-    if (rep.label && rep.label !== "Pasted thread") rememberPerson(rep.label, "Thread read in the office.", (pinnedOverride ?? pinned)?.label || rep.label, item.id);
-    setCases((prev) => { const next = [item, ...prev].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
+    if (rep.label && rep.label !== "Pasted thread") rememberPerson(rep.label, "Thread read in the office.", derivedTitle, item.id);
+    setCases((prev) => { const next = [item, ...prev.filter((c) => c.id !== item.id)].slice(0, 30); try { window.localStorage.setItem(CASES_KEY, JSON.stringify(next)); } catch { /* ignore */ } return next; });
+    setReport(titledReport);
     setTurns(caseTurns);
     goScene("report");
   };
@@ -730,15 +903,15 @@ ${callback}` }];
     if (kind === "inspect") {
       const top = report.read.clues[0];
       say("Inspect the phrasing.", top
-        ? `Stay with this exact line: "${top.quote}" It is marked ${top.confidence}${top.is_guess ? ", guess" : ""}. ${top.why_it_matters} The ordinary explanations sit beside it in the dossier, so we test the phrasing, we do not convict it.`
-        : "No single line carries enough weight to inspect alone. That itself is information: ask for one verifiable detail in writing.");
+        ? `What Sam sees: “${top.quote}”\nWhat it means: ${top.why_it_matters} Label: ${top.confidence}${top.is_guess ? ", guess. Possible, not proven." : "."}\nWhat you do next: Open the desk and check the normal reasons too.`
+        : "What Sam sees: No single line is strong enough.\nWhat it means: Sam does not have enough proof yet.\nWhat you do next: Ask for one clear fact in writing.");
     } else if (kind === "draft") {
-      void askSam("Draft my reply. Two lines, nothing needy in it.");
+      void askSam("Draft my reply. Give me the exact reply to copy first. Keep it short, calm, and plain.");
     } else {
-      const earlier = cases.find((c) => c.id !== activeCaseId);
+      const earlier = cases.find((c) => c.id !== activeCaseId && c.report);
       say("Compare with the earlier note.", earlier
-        ? `Earlier case on the desk: ${earlier.label}. Then, the marked line was "${earlier.report.read.clues[0]?.quote || "not marked"}". Now it is "${report.read.clues[0]?.quote || "not marked"}". Same person or not, watch what changed: numbers, deadlines, or who asks the questions.`
-        : "No earlier note to compare yet, and I will not invent one. This case is saved in the sidebar, so the next thread from them gives us a real comparison.");
+        ? `What Sam sees: Earlier, “${earlier.report!.read.clues[0]?.quote || "no exact line marked"}” Now, “${report.read.clues[0]?.quote || "no exact line marked"}”\nWhat it means: Compare the change. Look at numbers, time, and who is asking questions.\nWhat you do next: Do not decide from one line. Check the full desk first.`
+        : "What Sam sees: No earlier case to compare.\nWhat it means: Sam will not invent a pattern.\nWhat you do next: Save this one. The next thread will give a real comparison.");
     }
   };
   const handleFiles = async (files: File[]) => {
@@ -786,10 +959,17 @@ ${callback}` }];
         const note = pickEarnedCaseFile(data.read, contextType, Boolean(userHunch.trim()));
         unlockFile(note.id);
         setComposer("");
-        const livePinned: Pinned = { label: targetName && !mask ? targetName : "Pasted thread", transcript, pages: pinned?.pages?.length ? pinned.pages : [transcript], thumbs: pinned?.thumbs || [] };
+        const livePinned: Pinned = { label: deriveTopicTitle({ text: transcript, label: targetName && !mask ? targetName : "", fallback: "Thread read" }), transcript, pages: pinned?.pages?.length ? pinned.pages : [transcript], thumbs: pinned?.thumbs || [] };
         setPinned(livePinned);
         openReport({ read: data.read, offline: false, note, label: targetName && !mask ? targetName : "Pasted thread" },
-          "Here is what the words support, and what they do not. Wants, what remains unclear, the ordinary explanations beside every dark one, and one calm question for your next move. The call stays yours.", livePinned);
+          [
+            `What Sam sees: ${data.read.clues[0] ? `“${data.read.clues[0].quote}”` : "No exact line is strong enough on its own."}`,
+            `What it means: ${data.read.the_read.wants[0]?.claim || data.read.the_read.fears[0]?.claim || "Not enough proof for a clear meaning yet."}${data.read.the_read.wants[0]?.is_guess || data.read.the_read.fears[0]?.is_guess ? " This is a guess, not proof." : ""}`,
+            data.read.next_move.options[0]
+              ? `What you do next: Copy this: “${data.read.next_move.options[0].text}”`
+              : "What you do next: Wait. Ask for one clear fact before you decide.",
+            "Open the desk for the full simple breakdown.",
+          ].join("\n"), livePinned);
       }
     } catch {
       setNotice("That read did not come through cleanly. Your reviewed words are untouched. Try once more.");
@@ -798,7 +978,7 @@ ${callback}` }];
 
   const newConversation = () => {
     setComposerMode("chat");
-    setActiveCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
+    activeCaseRef.current = null; setActiveCaseId(null); setEditingCaseId(null); setReport(null); setPinned(null); setComposer(""); setTalk(""); setNotice("");
     pendingAttachments.forEach((a) => { if (a.thumb) URL.revokeObjectURL(a.thumb); });
     setPendingAttachments([]); setDeskOpen(false); sidebarBeforeDesk.current = null; setSidebarOpen(true); setPrefsOpen(false);
     setTurns([{ id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." }]);
@@ -807,15 +987,16 @@ ${callback}` }];
   };
   const openCase = (item: CaseItem) => {
     setComposerMode("chat");
-    setActiveCaseId(item.id); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); sidebarBeforeDesk.current = null;
+    activeCaseRef.current = item.id;
+    setActiveCaseId(item.id); setEditingCaseId(null); setReport(item.report); setPinned(item.pinned); setDeskOpen(false); sidebarBeforeDesk.current = null;
     setTurns(item.turns?.length ? item.turns : [
       { id: 1, kind: "sam", text: "I am Sam. Show me the conversation you keep rereading, or just talk." },
       { id: tid(), kind: "user", text: "What do you see, Sam?" },
       { id: tid(), kind: "sam", text: "The read is on the desk. Open it when you need the working, or ask me here." },
     ]);
-    setMobileNav(false); setPrefsOpen(false); goScene("report");
+    setMobileNav(false); setPrefsOpen(false); goScene(item.report ? "report" : "sit");
   };
-  const sidebarBody = (collapsed: boolean) => (
+  const sidebarBody = (collapsed: boolean, instance = "desktop") => (
     <div className="flex flex-col gap-1 h-full min-h-0">
       <div className={`flex items-center gap-2 px-2 pt-1 pb-3 ${collapsed ? "justify-center" : ""}`}>
         {!collapsed && <span className="font-serif font-bold text-[19px] tracking-tight">Doksim</span>}
@@ -831,17 +1012,45 @@ ${callback}` }];
       </button>
       {!collapsed && <p className="journal-margin px-2 pt-4 pb-1">Conversations</p>}
       <nav aria-label="Conversations and cases" className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5">
-        {cases.length === 0 && !collapsed && <p className="px-2 py-2 text-[12.5px] text-ink-muted leading-snug">No cases yet. Drop a conversation and it will live here.</p>}
-        {cases.map((item) => (
-          <button key={item.id} type="button" onClick={() => openCase(item)} title={item.label}
-            aria-current={activeCaseId === item.id ? "true" : undefined}
-            className={`w-full text-left rounded-[16px] px-3 py-2.5 ${activeCaseId === item.id ? "bg-accent-tint" : "hover:bg-surface-muted"} ${collapsed ? "flex justify-center !px-2" : ""}`}>
-            {collapsed ? <span aria-hidden="true" className="w-2 h-2 rounded-full bg-accent inline-block" /> : <>
-              <span className="block text-[13.5px] font-medium truncate">{item.label}</span>
-              <span className="block text-[11px] text-ink-muted mt-0.5">{new Date(item.when).toLocaleDateString(undefined, { day: "numeric", month: "short" })} · case</span>
-            </>}
-          </button>
-        ))}
+        {cases.length === 0 && !collapsed && <p className="px-2 py-2 text-[12.5px] text-ink-muted leading-snug">No conversations yet. Talk to Sam or drop a thread and it will live here.</p>}
+        {cases.map((item) => {
+          const title = caseTitle(item);
+          const editing = editingCaseId === item.id && !collapsed;
+          return (
+            <div key={item.id} className={`group relative flex items-center rounded-[16px] ${activeCaseId === item.id ? "bg-accent-tint" : "hover:bg-surface-muted"}`}>
+              {editing ? (
+                <form className="flex-1 min-w-0 px-2 py-1.5" onSubmit={(e) => { e.preventDefault(); renameCase(item.id, renameDraft); }}>
+                  <label className="sr-only" htmlFor={`rename-${instance}-${item.id}`}>Rename conversation</label>
+                  <input id={`rename-${instance}-${item.id}`} value={renameDraft} autoFocus maxLength={64}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setEditingCaseId(null); } }}
+                    onBlur={() => { if (editingCaseId === item.id) renameCase(item.id, renameDraft); }}
+                    className="w-full min-w-0 rounded-[12px] border border-accent bg-surface px-2.5 py-2 text-[13.5px] font-medium outline-none" />
+                  <span className="block px-1 pt-1 text-[10.5px] text-ink-muted">Enter saves · Esc cancels</span>
+                </form>
+              ) : (
+                <>
+                  <button type="button" onClick={() => openCase(item)} title={title}
+                    aria-current={activeCaseId === item.id ? "true" : undefined}
+                    className={`flex-1 min-w-0 text-left rounded-[16px] px-3 py-2.5 ${collapsed ? "flex justify-center !px-2" : ""}`}>
+                    {collapsed ? <span aria-hidden="true" className="w-2 h-2 rounded-full bg-accent inline-block" /> : <>
+                      <span className="block text-[13.5px] font-medium truncate">{title}</span>
+                      <span className="block text-[11px] text-ink-muted mt-0.5">{new Date(item.when).toLocaleDateString(undefined, { day: "numeric", month: "short" })} · {item.report ? "case" : "chat"}</span>
+                    </>}
+                  </button>
+                  {!collapsed && (
+                    <button type="button" aria-label={`Rename ${title}`} title="Rename"
+                      onClick={(e) => { e.stopPropagation(); setRenameDraft(title); setEditingCaseId(item.id); }}
+                      className="mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-muted opacity-100 hover:bg-surface hover:text-accent focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
       </nav>
       <div className="border-t border-hairline pt-2 space-y-0.5">
         <button type="button" aria-label="Notebook" onClick={() => { setTab("notebook"); goScene("notebook"); setMobileNav(false); }}
@@ -912,6 +1121,9 @@ ${callback}` }];
   /* Hero Sam only on the clean home. After the first message or
      any scene change he shrinks into the compact thread header. */
   const started = turns.length > 1 || scene !== "sit" || Boolean(report);
+  const activeItem = cases.find((c) => c.id === activeCaseId) || null;
+  const activeTitle = activeItem ? caseTitle(activeItem) : report ? deriveTopicTitle({ text: pinned?.transcript || "", report, label: report.label }) : "";
+  const latestCase = cases.find((c) => c.report) || null;
   useEffect(() => {
     if ((scene === "sit" || scene === "report") && turns.length > 1) scrollThreadBottom();
   }, [turns.length, scene, scrollThreadBottom]);
@@ -1097,7 +1309,7 @@ ${callback}` }];
         <div className="lg:hidden fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Menu">
           <button type="button" aria-label="Close menu" className="absolute inset-0 bg-black/35 overlay-enter" onClick={() => setMobileNav(false)} />
           <aside aria-label="Sidebar" className="absolute left-0 top-0 h-full w-[280px] max-w-[85vw] bg-surface border-r border-hairline px-3 py-3 mobile-drawer-enter shadow-[var(--shadow-lift)]">
-            {sidebarBody(false)}
+            {sidebarBody(false, "mobile")}
           </aside>
         </div>
       )}
@@ -1113,7 +1325,10 @@ ${callback}` }];
               <SamMark size={56} state={samState} label="Sam Bennett, present" onPlaybackStuck={handleSamStuck} />
               <div className="min-w-0">
                 <p className="font-serif font-semibold text-[17px] leading-tight truncate">Sam Bennett</p>
-                <SamPresence state={samState} cue={hoverCue} />
+                <p className="flex min-w-0 items-center gap-2">
+                  <SamPresence state={samState} cue={hoverCue} />
+                  {activeTitle && <span className="min-w-0 truncate text-[12px] text-ink-muted" title={activeTitle}>· {activeTitle}</span>}
+                </p>
               </div>
             </div>
           ) : (
@@ -1173,7 +1388,7 @@ ${callback}` }];
               {turns.map((turn) => turn.kind === "sam" ? (
                 <div key={turn.id} className={`scene-enter max-w-[92%] sm:max-w-[85%] ${turn.id === 1 ? "mx-auto text-center" : ""}`}>
                   <p className="font-serif text-[16px] sm:text-[17px] leading-[1.55] whitespace-pre-line">{turn.text}</p>
-                  {turn.local && <p className="journal-margin mt-1.5">Local reply · live desk not connected</p>}
+                  {turn.local && <p className="journal-margin mt-1.5">Local reply · live Sam not connected</p>}
                   {turn.pending && <p className="journal-margin mt-1.5" role="status">Sam is thinking</p>}
                 </div>
               ) : (
@@ -1188,16 +1403,16 @@ ${callback}` }];
 
           {scene === "sit" && arrived && (
             <>
-              {cases[0] && turns.length <= 2 && (
+              {latestCase && turns.length <= 2 && (
                 <p aria-label="Sam remembers your last case" className="text-center font-serif italic text-[14.5px] text-ink-secondary scene-enter">
-                  Still holding the thread from {cases[0].label}, {new Date(cases[0].when).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. When you return with an open loop, I will hold it.
+                  Still holding the thread from {caseTitle(latestCase)}, {new Date(latestCase.when).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. When you return with an open loop, I will hold it.
                 </p>
               )}
-              {cases[0] && openLoopDismissed !== cases[0].id && (
+              {latestCase && latestCase.id !== activeCaseId && openLoopDismissed !== latestCase.id && (
                 <div aria-label="Still open" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-secondary scene-enter">
-                  <span><span className="journal-margin mr-2">Still open</span>{cases[0].label}. Did you send the reply?</span>
-                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => openCase(cases[0])}>Open case</button>
-                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => setOpenLoopDismissed(cases[0].id)}>Not now</button>
+                  <span><span className="journal-margin mr-2">Still open</span>{caseTitle(latestCase)}. Did you send the reply?</span>
+                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => openCase(latestCase)}>Open case</button>
+                  <button type="button" className="btn-quiet !py-1 !px-2" onClick={() => setOpenLoopDismissed(latestCase.id)}>Not now</button>
                 </div>
               )}
               {notice && <p role="status" className="text-[13.5px] text-accent">{notice}</p>}
@@ -1289,13 +1504,13 @@ ${callback}` }];
               <div className="border border-hairline bg-surface rounded-[26px] shadow-[var(--shadow-soft)] p-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="eyebrow">On the desk · {report.label}</p>
-                  <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
+                  <span className="status-pill">{report.local ? "Local read, live Sam not connected" : report.offline ? "Offline read" : "Live read"}</span>
                 </div>
                 <p className="font-serif text-[16.5px] leading-snug mt-2.5">{report.read.sam_opening}</p>
                 <p className="text-[12.5px] text-ink-secondary mt-2">
-                  {report.read.clues.length} quoted {report.read.clues.length === 1 ? "clue" : "clues"}
+                  {report.read.clues.length} exact {report.read.clues.length === 1 ? "line" : "lines"}
                   {pinned ? ` · pinned ${pinned.label}${pinned.pages.length > 1 ? ` · ${pinned.pages.length} pages` : ""}` : ""}
-                  {report.read.baseline.sufficient ? " · baseline noted" : " · thin ground, labels capped"}
+                  {report.read.baseline.sufficient ? " · usual style noted" : " · short chat, kept careful"}
                 </p>
                 <div className="flex flex-wrap items-center gap-2 mt-3">
                   <button type="button" className="btn-primary !py-2.5 !px-5 !text-[13.5px]"
@@ -1303,13 +1518,13 @@ ${callback}` }];
                     onClick={() => deskOpen ? closeDesk() : openDesk()}>
                     {deskOpen ? "Close desk" : "Open desk"}
                   </button>
-                  <span className="text-[12.5px] text-ink-muted">Baseline, clues, the read, next move.</span>
+                  <span className="text-[12.5px] text-ink-muted">Exact lines, simple meaning, next step.</span>
                 </div>
               </div>
               <div aria-label="Next with Sam" className="flex flex-wrap gap-1.5">
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("inspect")}>Inspect phrasing</button>
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft reply</button>
-                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare earlier note</button>
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("inspect")}>Check exact lines</button>
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("draft")}>Draft my reply</button>
+                <button type="button" className="btn-secondary !py-2 !px-4 !text-[13px]" onClick={() => postInputAction("compare")}>Compare old case</button>
               </div>
             </section>
           )}
@@ -1502,7 +1717,7 @@ ${callback}` }];
                 <p className="font-serif font-semibold text-[19px] leading-tight mt-1">Sam&apos;s read</p>
                 <div className="flex flex-wrap gap-1.5 mt-2">
                   <span className="source-chip">Source: {pinned?.label || report.label}</span>
-                  <span className="status-pill">{report.local ? "Local read, live desk not connected" : report.offline ? "Offline read" : "Live read"}</span>
+                  <span className="status-pill">{report.local ? "Local read, live Sam not connected" : report.offline ? "Offline read" : "Live read"}</span>
                 </div>
               </div>
               <button type="button" className="btn-quiet !p-2 ml-auto shrink-0" aria-label="Close desk drawer" onClick={closeDesk}>
