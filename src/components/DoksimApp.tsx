@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import type { SamReadResponse } from "@/lib/validate-read";
 import { pickEarnedCaseFile, type CaseFileNote } from "@/lib/red-ink-markup";
 import { ReadDossier } from "./ReadDossier";
-import { extractFiles } from "@/lib/extract-files";
+import { extractFiles, isDocFile, isSupportedFile } from "@/lib/extract-files";
 import { CaseDrawer } from "./CaseDrawer";
 import { SamMark, SAM_STATES, type SamState } from "./SamMark";
 import { SamVoicePanel } from "./SamVoicePanel";
@@ -257,6 +257,10 @@ export function DoksimApp() {
   const [talk, setTalk] = useState("");
   const [composerMode, setComposerMode] = useState<"chat" | "read">("chat");
   const [samMenuOpen, setSamMenuOpen] = useState(false);
+  const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const anyInputRef = useRef<HTMLInputElement | null>(null);
   const [composerFocus, setComposerFocus] = useState(false);
   const [hoverCue, setHoverCue] = useState<"attach" | "voice" | null>(null);
   /* Programmatic autofocus must not call Sam back from away;
@@ -651,6 +655,15 @@ ${callback}` }];
           ...report.read.the_read.hides.map((c) => `What remains unclear (${c.confidence}, guess): ${c.claim}`),
         ].join("\n").slice(0, 4000)
       : "";
+    /* Pinned thread is context only when the user actually asks
+       about it. Greetings and small talk inside an old case get a
+       normal Sam reply, never the old read again. */
+    const lower = userText.toLowerCase();
+    const casual = /^(hey+|hi+|hello|yo|hola|namaste|good (morning|afternoon|evening|night)|how are you|how r u|how're you|what'?s up|sup|thanks|thank you|ok(ay)?|cool|nice|great|bye|see you|sam\b[^?]*)$/.test(lower.replace(/[!.,?\s]+$/g, "").trim())
+      || /\bhow (are|r) (you|u)\b/.test(lower);
+    const threadIntent = /\b(thread|reply|respond|response|draft|read|desk|clue|phrasing|message|text|chat|conversation|send|say to|what (do|did|does) (he|she|they)|what should i|mean(s|t)? by|confirm|plans?|saturday|tomorrow)\b/.test(lower)
+      || (pinned ? pinned.label.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2).some((w) => lower.includes(w)) : false);
+    const usePinned = scene === "report" && !casual && threadIntent;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -658,8 +671,8 @@ ${callback}` }];
         body: JSON.stringify({
           message: userText,
           history,
-          pinnedTranscript: pinned && scene === "report" ? pinned.transcript : "",
-          readSummary: scene === "report" ? readSummary : "",
+          pinnedTranscript: usePinned && pinned ? pinned.transcript : "",
+          readSummary: usePinned ? readSummary : "",
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string; message?: string };
@@ -837,24 +850,43 @@ ${callback}` }];
   };
   const stageFiles = (files: File[]) => {
     if (!files.length) return;
+    setUploadMenuOpen(false);
+    const unsupported = files.filter((f) => !isSupportedFile(f));
+    if (unsupported.length) {
+      const names = unsupported.map((f) => f.name).join(", ");
+      setNotice(`Sam cannot read ${names} yet. Screenshots, PDF, Word .docx, or plain text work. Paste the words and he reads them properly.`);
+    }
+    const usable = files.filter(isSupportedFile);
+    if (!usable.length) return;
     setComposerMode("read");
     callSamBack();
     setPendingAttachments((prev) => {
-      const images = prev.filter((a) => a.file.type.startsWith("image/")).length;
-      const pdfs = prev.filter((a) => a.file.type === "application/pdf" || a.file.name.toLowerCase().endsWith(".pdf")).length;
-      let imgCount = images; let pdfCount = pdfs;
+      let imgCount = prev.filter((a) => a.file.type.startsWith("image/")).length;
+      let docCount = prev.filter((a) => isDocFile(a.file)).length;
       const next = [...prev];
-      for (const file of files) {
-        const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-        if (isPdf) { if (pdfCount >= 1) continue; pdfCount++; }
-        else if (file.type.startsWith("image/")) { if (imgCount >= 3) continue; imgCount++; }
-        else continue;
+      for (const file of usable) {
+        if (isDocFile(file)) { if (docCount >= 1) continue; docCount++; }
+        else if (imgCount >= 3) continue;
+        else imgCount++;
         next.push({ id: `${file.name}-${file.size}-${Date.now()}-${next.length}`, file, thumb: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
       }
-      if (next.length === prev.length) setNotice("Sam takes 1 to 3 screenshots, or one PDF, at a time.");
-      else setNotice("");
+      if (next.length === prev.length) setNotice("Sam takes up to 3 screenshots, or one document, at a time.");
+      else if (!unsupported.length) setNotice("");
       return next;
     });
+  };
+  const pasteConversation = async () => {
+    setUploadMenuOpen(false);
+    setComposerMode("read");
+    callSamBack();
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text.trim()) { setTalk(text); setNotice(""); }
+      else setNotice("Clipboard looks empty. Paste the conversation in the box.");
+    } catch {
+      setNotice("Paste the conversation in the box with Ctrl+V. Sam reads it after your review.");
+    }
+    composerRef.current?.focus();
   };
   const removeAttachment = (id: string) => setPendingAttachments((prev) => {
     const gone = prev.find((a) => a.id === id);
@@ -897,20 +929,32 @@ ${callback}` }];
       window.removeEventListener("keydown", onKey);
     };
   }, [clearAttachments]);
+  useEffect(() => {
+    if (!uploadMenuOpen && !samMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (!t.closest(".composer-upload-wrap")) setUploadMenuOpen(false);
+      if (!t.closest(".composer-sam-wrap")) setSamMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setUploadMenuOpen(false); setSamMenuOpen(false); } };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("pointerdown", onDown); window.removeEventListener("keydown", onKey); };
+  }, [uploadMenuOpen, samMenuOpen]);
   const postInputAction = (kind: "inspect" | "draft" | "compare") => {
     if (!pinned || !report) return;
     if (kind === "inspect") {
       const top = report.read.clues[0];
       say("Inspect the phrasing.", top
-        ? `What Sam sees: “${top.quote}”\nWhat it means: ${top.why_it_matters} Label: ${top.confidence}${top.is_guess ? ", guess. Possible, not proven." : "."}\nWhat you do next: Open the desk and check the normal reasons too.`
-        : "What Sam sees: No single line is strong enough.\nWhat it means: Sam does not have enough proof yet.\nWhat you do next: Ask for one clear fact in writing.");
+        ? `Stay with this exact line: “${top.quote}” ${top.why_it_matters} Label: ${top.confidence}${top.is_guess ? ", guess. Possible, not proven." : "."} Open the desk and check the normal reasons too.`
+        : "No single line is strong enough yet. Ask for one clear fact in writing.");
     } else if (kind === "draft") {
       void askSam("Draft my reply. Give me the exact reply to copy first. Keep it short, calm, and plain.");
     } else {
       const earlier = cases.find((c) => c.id !== activeCaseId && c.report);
       say("Compare with the earlier note.", earlier
-        ? `What Sam sees: Earlier, “${earlier.report!.read.clues[0]?.quote || "no exact line marked"}” Now, “${report.read.clues[0]?.quote || "no exact line marked"}”\nWhat it means: Compare the change. Look at numbers, time, and who is asking questions.\nWhat you do next: Do not decide from one line. Check the full desk first.`
-        : "What Sam sees: No earlier case to compare.\nWhat it means: Sam will not invent a pattern.\nWhat you do next: Save this one. The next thread will give a real comparison.");
+        ? `Earlier: “${earlier.report!.read.clues[0]?.quote || "no exact line marked"}” Now: “${report.read.clues[0]?.quote || "no exact line marked"}” Compare the change in numbers, time, and who is asking questions. Do not decide from one line. Check the full desk first.`
+        : "No earlier case to compare, and I will not invent a pattern. Save this one. The next thread gives a real comparison.");
     }
   };
   const handleFiles = async (files: File[]) => {
@@ -962,12 +1006,12 @@ ${callback}` }];
         setPinned(livePinned);
         openReport({ read: data.read, offline: false, note, label: targetName && !mask ? targetName : "Pasted thread" },
           [
-            `What Sam sees: ${data.read.clues[0] ? `“${data.read.clues[0].quote}”` : "No exact line is strong enough on its own."}`,
-            `What it means: ${data.read.the_read.wants[0]?.claim || data.read.the_read.fears[0]?.claim || "Not enough proof for a clear meaning yet."}${data.read.the_read.wants[0]?.is_guess || data.read.the_read.fears[0]?.is_guess ? " This is a guess, not proof." : ""}`,
+            data.read.clues[0] ? `The line I keep coming back to: “${data.read.clues[0].quote}”` : "No exact line is strong enough on its own yet.",
+            `${data.read.the_read.wants[0]?.claim || data.read.the_read.fears[0]?.claim || "Not enough proof for a clear meaning yet."}${data.read.the_read.wants[0]?.is_guess || data.read.the_read.fears[0]?.is_guess ? " This is a guess, not proof." : ""}`,
             data.read.next_move.options[0]
-              ? `What you do next: Copy this: “${data.read.next_move.options[0].text}”`
-              : "What you do next: Wait. Ask for one clear fact before you decide.",
-            "Open the desk for the full simple breakdown.",
+              ? `If you reply, keep it simple: “${data.read.next_move.options[0].text}”`
+              : "Wait. Ask for one clear fact before you decide.",
+            "Full breakdown is on the desk when you want it.",
           ].join("\n"), livePinned);
       }
     } catch {
@@ -1148,7 +1192,7 @@ ${callback}` }];
               {a.thumb ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={a.thumb} alt="" className="w-7 h-7 rounded-full object-cover border border-hairline" />
-              ) : <span aria-hidden="true" className="journal-margin px-1">PDF</span>}
+              ) : <span aria-hidden="true" className="journal-margin px-1">{(a.file.name.match(/\.([a-z0-9]+)$/i)?.[1] || "FILE").toUpperCase().slice(0, 4)}</span>}
               <span className="truncate max-w-[160px]">{a.file.name}</span>
               <span className="text-ink-muted">{Math.max(1, Math.round(a.file.size / 1024))} KB</span>
               <button type="button" aria-label={`Remove ${a.file.name}`} onClick={() => removeAttachment(a.id)}
@@ -1165,13 +1209,41 @@ ${callback}` }];
         </div>
       )}
       <div className="composer-row">
-        <label className="composer-tool shrink-0 cursor-pointer" aria-label="Attach a screenshot for Sam" title="Attach screenshot or PDF"
-          onMouseEnter={() => setHoverCue("attach")} onMouseLeave={() => setHoverCue(null)}
-          onFocus={() => setHoverCue("attach")} onBlur={() => setHoverCue(null)}>
-          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
+        <div className="composer-upload-wrap shrink-0">
+          <button type="button" className="composer-tool" aria-label="Add to Sam: image, document, file, or paste" title="Add image, document, or file"
+            aria-expanded={uploadMenuOpen} aria-haspopup="menu"
+            onMouseEnter={() => setHoverCue("attach")} onMouseLeave={() => setHoverCue(null)}
+            onFocus={() => setHoverCue("attach")} onBlur={() => setHoverCue(null)}
+            onClick={() => { setUploadMenuOpen(!uploadMenuOpen); setSamMenuOpen(false); }}>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          </button>
+          <input ref={imageInputRef} type="file" accept="image/*" multiple className="sr-only" aria-label="Upload screenshots for Sam"
             onChange={(e) => { stageFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
-        </label>
+          <input ref={docInputRef} type="file" accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.log,application/pdf,text/plain" className="sr-only" aria-label="Upload a document for Sam"
+            onChange={(e) => { stageFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
+          <input ref={anyInputRef} type="file" multiple className="sr-only" aria-label="Upload any file for Sam"
+            onChange={(e) => { stageFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
+          {uploadMenuOpen && (
+            <div role="menu" aria-label="Add to Sam" className="composer-upload-menu scene-enter">
+              <button type="button" role="menuitem" onClick={() => { setUploadMenuOpen(false); imageInputRef.current?.click(); }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="m5 17 4.5-4.5 3 3L17 11l2 2" /></svg>
+                <span><strong>Image / screenshot</strong><small>Up to 3 chat screenshots</small></span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => { setUploadMenuOpen(false); docInputRef.current?.click(); }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v4h4M10 12h5M10 16h5" /></svg>
+                <span><strong>Document / PDF</strong><small>PDF, Word, or text file</small></span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => { setUploadMenuOpen(false); anyInputRef.current?.click(); }}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8" /><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" /></svg>
+                <span><strong>File / anything</strong><small>Add anything, Sam says if he can read it</small></span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => void pasteConversation()}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4a3 3 0 0 1 6 0M9 11h6M9 15h4" /></svg>
+                <span><strong>Paste conversation</strong><small>From your clipboard, review first</small></span>
+              </button>
+            </div>
+          )}
+        </div>
         <label className="sr-only" htmlFor={id}>Ask Sam</label>
         <textarea id={id} ref={composerRef} rows={1} value={talk} onChange={(e) => { setTalk(e.target.value); callSamBack(); }}
           onFocus={() => { setComposerFocus(true); if (autoFocusRef.current) { autoFocusRef.current = false; } else callSamBack(); }}
@@ -1180,7 +1252,7 @@ ${callback}` }];
           onPaste={(e) => { const fs = Array.from(e.clipboardData.files); if (fs.length) { e.preventDefault(); stageFiles(fs); } }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sendTalk(e); }
-            if (e.key === "Escape") { clearAttachments(); setSamMenuOpen(false); }
+            if (e.key === "Escape") { clearAttachments(); setSamMenuOpen(false); setUploadMenuOpen(false); }
           }}
           placeholder={effectivePlaceholder}
           aria-describedby={`${id}-hint`}
@@ -1218,9 +1290,9 @@ ${callback}` }];
           </button>
         )}
       </div>
-      {(extracting || voiceNotice) && (
+      {(extracting || voiceNotice || notice) && (
         <p className="composer-status composer-status-line" role="status">
-          {extracting || voiceNotice}
+          {extracting || voiceNotice || notice}
         </p>
       )}
     </form>
@@ -1413,8 +1485,8 @@ ${callback}` }];
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className="btn-primary min-h-[52px]" onClick={startReview}>Review it with Sam</button>
                 <label className="btn-secondary min-h-[52px] cursor-pointer">
-                  Drop screenshots or a PDF
-                  <input type="file" accept="image/*,.pdf,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a PDF for Sam"
+                  Drop screenshots or a document
+                  <input type="file" accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,application/pdf" multiple className="sr-only" aria-label="Drop screenshots or a document for Sam"
                     onChange={(e) => { void handleFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
                 </label>
                 <button type="button" className="btn-quiet" onClick={() => goScene("sit")}>Back to Sam</button>

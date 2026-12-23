@@ -426,6 +426,23 @@ aside, header, section, article, button, input, select, textarea, [class*="bg-su
 .composer-sam-menu button:hover,
 .composer-sam-menu button[aria-checked="true"] { background: var(--bg-surface-muted); }
 .composer-status-line { padding: 2px 14px 6px; }
+.composer-upload-wrap { position: relative; }
+.composer-upload-menu {
+  position: absolute; left: 0; bottom: calc(100% + 12px); z-index: 50;
+  width: min(320px, calc(100vw - 32px)); padding: 6px;
+  border: 1px solid var(--border-hairline); border-radius: 22px;
+  background: var(--bg-surface); box-shadow: var(--shadow-lift);
+}
+.composer-upload-menu button {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  min-height: 52px; padding: 9px 12px; border: 0; border-radius: 16px;
+  background: transparent; color: var(--ink-primary); cursor: pointer; text-align: left;
+  font: 500 14px/1.25 "Inter", system-ui, sans-serif;
+}
+.composer-upload-menu button:hover, .composer-upload-menu button:focus-visible { background: var(--bg-surface-muted); outline: none; }
+.composer-upload-menu button svg { flex-shrink: 0; color: var(--accent); }
+.composer-upload-menu strong { display: block; font-weight: 600; }
+.composer-upload-menu small { display: block; margin-top: 1px; color: var(--ink-secondary); font-size: 12px; font-weight: 400; }
 .composer-modes {
   display: flex; justify-content: center; gap: 8px; margin-top: 12px;
 }
