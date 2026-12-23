@@ -1065,6 +1065,11 @@ ${callback}` }];
               <p className="text-[12.5px] text-ink-muted">Google sign-in only. Sam reads only what you show him.</p>
             </>
           )}
+          <p className="text-[12.5px] text-ink-muted">
+            <a href="/privacy" className="underline decoration-hairline underline-offset-4 hover:text-accent">Privacy Policy</a>
+            {" · "}
+            <a href="/terms" className="underline decoration-hairline underline-offset-4 hover:text-accent">Terms of Service</a>
+          </p>
         </main>
       </div>
     );
