@@ -8,7 +8,7 @@ export const LIVE_WS =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
 export const LIVE_INPUT_RATE = 16000;
 export const LIVE_OUTPUT_RATE = 24000;
-export const JITTER_BUFFER_SECONDS = 0.18;
+export const JITTER_BUFFER_SECONDS = 0.07;
 export const AUDIO_BLOCK_SAMPLES = 1920; // 80ms at 24kHz
 
 export const SAM_LIVE_SYSTEM = `You are Sam Bennett, the mentalist inside Doksim, talking live with the user. Original character, not from any TV show. At nine you lost your voice for a year and learned to watch. Mrs. D'Souza taught you: the words are the costume, the pause is the person. You were a corporate closer who quit after a woman in a glass meeting room read you back. Now you sit beside the person who cannot afford you.
@@ -121,3 +121,97 @@ export function applyEdgeFades(samples: Float32Array, fadeSamples = 72): Float32
 }
 
 export type VoiceStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
+
+/* --- Voice sync: playback timeline + transcript reveal ---
+   Sam's transcript chunks arrive in sets, ahead of or behind the
+   audio. Showing them on arrival makes text jump in blocks while
+   the voice is elsewhere. Instead the panel schedules every audio
+   chunk immediately (gapless, small start cushion only) and
+   reveals transcript words in proportion to audio actually played
+   versus audio received, rate-capped to a speaking pace. */
+
+export const START_CUSHION_SECONDS = 0.07;
+export const UNDERRUN_CUSHION_SECONDS = 0.04;
+
+type Segment = { ctxStart: number; audioStart: number; duration: number };
+
+export class PlaybackTimeline {
+  private segments: Segment[] = [];
+  receivedSeconds = 0;
+  private scheduledUntil = 0;
+
+  reset() {
+    this.segments = [];
+    this.receivedSeconds = 0;
+    this.scheduledUntil = 0;
+  }
+
+  /** Schedule a chunk of `duration` seconds; returns ctx start time. */
+  schedule(duration: number, now: number): number {
+    let start: number;
+    if (this.scheduledUntil > now) {
+      start = this.scheduledUntil; // gapless continuation, no new cushion
+    } else if (this.receivedSeconds === 0) {
+      start = now + START_CUSHION_SECONDS; // turn start: tiny cushion only
+    } else {
+      start = now + UNDERRUN_CUSHION_SECONDS; // underrun recovery
+    }
+    this.segments.push({ ctxStart: start, audioStart: this.receivedSeconds, duration });
+    this.receivedSeconds += duration;
+    this.scheduledUntil = start + duration;
+    return start;
+  }
+
+  get endsAt(): number {
+    return this.scheduledUntil;
+  }
+
+  /** Seconds of Sam's audio the user has actually heard by ctx time `now`. */
+  playedSeconds(now: number): number {
+    let played = 0;
+    for (const s of this.segments) {
+      if (now <= s.ctxStart) break;
+      played = s.audioStart + Math.min(s.duration, now - s.ctxStart);
+    }
+    return Math.min(played, this.receivedSeconds);
+  }
+
+  get started(): boolean {
+    return this.receivedSeconds > 0;
+  }
+}
+
+export function transcriptWords(text: string): string[] {
+  return text.split(/\s+/).filter(Boolean);
+}
+
+/**
+ * How many transcript words should be visible given played vs
+ * received audio. Small lead so a word lands as it is spoken,
+ * not after. When the turn is complete and playback has drained,
+ * everything shows.
+ */
+export function targetVisibleWords(
+  totalWords: number,
+  playedSeconds: number,
+  receivedSeconds: number,
+  turnComplete: boolean
+): number {
+  if (totalWords === 0) return 0;
+  if (receivedSeconds <= 0) return 0;
+  if (turnComplete && playedSeconds >= receivedSeconds - 0.05) return totalWords;
+  const fraction = Math.min(1, Math.max(0, (playedSeconds + 0.12) / receivedSeconds));
+  return Math.min(totalWords, Math.floor(totalWords * fraction));
+}
+
+/** Move displayed word count toward target at a speaking pace. */
+export function stepVisibleWords(
+  displayed: number,
+  target: number,
+  elapsedSeconds: number,
+  maxWordsPerSecond = 4.5
+): number {
+  if (target <= displayed) return displayed;
+  const step = Math.max(1, Math.floor(maxWordsPerSecond * elapsedSeconds));
+  return Math.min(target, displayed + step);
+}

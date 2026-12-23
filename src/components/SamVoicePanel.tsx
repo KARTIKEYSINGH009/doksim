@@ -4,19 +4,20 @@ import { doksimSessionId } from "@/lib/session-id";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SamMark } from "./SamMark";
 import {
-  AUDIO_BLOCK_SAMPLES,
   LIVE_INPUT_RATE,
   LIVE_OUTPUT_RATE,
-  applyEdgeFades,
+  PlaybackTimeline,
   base64ToBytes,
   bytesToBase64,
   concatFloat,
   floatToPcm16,
   liveSetup,
   mergeTranscriptChunk,
-  nextAudioStart,
   pcm16ToFloat,
   resampleFloat,
+  stepVisibleWords,
+  targetVisibleWords,
+  transcriptWords,
   type VoiceStatus,
 } from "@/lib/live-voice";
 
@@ -56,11 +57,16 @@ export function SamVoicePanel({
   const inCtxRef = useRef<AudioContext | null>(null);
   const outCtxRef = useRef<AudioContext | null>(null);
   const gainRef = useRef<GainNode | null>(null);
-  const nextTimeRef = useRef(0);
+  const analyserRef = useRef<AnalyserNode | null>(null);
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const pendingRef = useRef<Float32Array[]>([]);
-  const pendingSamplesRef = useRef(0);
-  const flushTimerRef = useRef<number | null>(null);
+  const timelineRef = useRef(new PlaybackTimeline());
+  const rafRef = useRef<number | null>(null);
+  const statusRef = useRef<VoiceStatus>("idle");
+  const samTextRef = useRef("");
+  const samDisplayedRef = useRef(0);
+  const samCompleteRef = useRef(false);
+  const samLineOpenRef = useRef(false);
+  const lastRevealRef = useRef(0);
   const thinkTimerRef = useRef<number | null>(null);
   const aliveRef = useRef(false);
   const startedRef = useRef(false);
@@ -70,6 +76,7 @@ export function SamVoicePanel({
 
   const setStatusBoth = useCallback(
     (next: VoiceStatus) => {
+      statusRef.current = next;
       setStatus(next);
       onStatus?.(next);
     },
@@ -81,23 +88,51 @@ export function SamVoicePanel({
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [lines]);
 
-  const clearPlayback = useCallback(() => {
-    pendingRef.current = [];
-    pendingSamplesRef.current = 0;
-    sourcesRef.current.forEach((s) => {
-      try { s.stop(); } catch { /* already ended */ }
-    });
+  const clearPlayback = useCallback((fade = false) => {
+    const ctx = outCtxRef.current;
+    const gain = gainRef.current;
+    const sources = sourcesRef.current;
     sourcesRef.current = [];
-    nextTimeRef.current = 0;
+    timelineRef.current.reset();
+    if (fade && ctx && gain && sources.length) {
+      const t = ctx.currentTime;
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setValueAtTime(gain.gain.value, t);
+      gain.gain.linearRampToValueAtTime(0, t + 0.08);
+      window.setTimeout(() => {
+        sources.forEach((src) => { try { src.stop(); } catch { /* ended */ } });
+        if (gainRef.current) gainRef.current.gain.value = 1;
+      }, 90);
+    } else {
+      sources.forEach((src) => { try { src.stop(); } catch { /* ended */ } });
+    }
     window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: false } }));
+  }, []);
+
+  const finalizeSamLine = useCallback((showAll: boolean) => {
+    if (samLineOpenRef.current && samTextRef.current) {
+      const words = transcriptWords(samTextRef.current);
+      const text = showAll
+        ? samTextRef.current
+        : words.slice(0, Math.max(1, samDisplayedRef.current)).join(" ");
+      setLines((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.who === "Sam") return [...prev.slice(0, -1), { who: "Sam", text }];
+        return prev;
+      });
+    }
+    samTextRef.current = "";
+    samDisplayedRef.current = 0;
+    samCompleteRef.current = false;
+    samLineOpenRef.current = false;
   }, []);
 
   const stop = useCallback(() => {
     aliveRef.current = false;
     startedRef.current = false;
-    if (flushTimerRef.current !== null) window.clearInterval(flushTimerRef.current);
+    if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
     if (thinkTimerRef.current !== null) window.clearTimeout(thinkTimerRef.current);
-    flushTimerRef.current = null;
     thinkTimerRef.current = null;
     try { wsRef.current?.close(); } catch { /* already closed */ }
     wsRef.current = null;
@@ -109,6 +144,11 @@ export function SamVoicePanel({
     void outCtxRef.current?.close().catch(() => {});
     outCtxRef.current = null;
     gainRef.current = null;
+    analyserRef.current = null;
+    samTextRef.current = "";
+    samDisplayedRef.current = 0;
+    samCompleteRef.current = false;
+    samLineOpenRef.current = false;
     mutedRef.current = false;
     setMuted(false);
     setStatusBoth("idle");
@@ -127,55 +167,83 @@ export function SamVoicePanel({
     });
   }, []);
 
-  const flushAudio = useCallback(
-    (force = false) => {
-      const ctx = outCtxRef.current;
-      const gain = gainRef.current;
-      if (!ctx || !gain || pendingSamplesRef.current === 0) return;
-      const queuedAhead = nextTimeRef.current - ctx.currentTime;
-      if (!force && pendingSamplesRef.current < AUDIO_BLOCK_SAMPLES && queuedAhead > 0.1) return;
-      const samples = applyEdgeFades(concatFloat(pendingRef.current));
-      pendingRef.current = [];
-      pendingSamplesRef.current = 0;
-      if (!samples.length) return;
-      /* Mouth follows real voice amplitude, hysteresis via peak. */
-      let peak = 0;
-      for (let i = 0; i < samples.length; i += 24) peak = Math.max(peak, Math.abs(samples[i]));
-      window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: peak > 0.045 } }));
-      const buf = ctx.createBuffer(1, samples.length, LIVE_OUTPUT_RATE);
-      buf.copyToChannel(samples, 0);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(gain);
-      const at = nextAudioStart(ctx.currentTime, nextTimeRef.current);
-      src.start(at);
-      nextTimeRef.current = at + buf.duration;
-      sourcesRef.current.push(src);
-      setStatusBoth("speaking");
-      src.onended = () => {
-        sourcesRef.current = sourcesRef.current.filter((s) => s !== src);
-        if (aliveRef.current && sourcesRef.current.length === 0 && pendingSamplesRef.current === 0) {
-          window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: false } }));
-          setStatusBoth("listening");
-        }
-      };
-    },
-    [setStatusBoth]
-  );
+  /* Schedule each chunk the moment it arrives: gapless, no block
+     buffering, no per-block fades eating the line. The timeline
+     knows how much Sam the user has actually heard, and the
+     transcript reveal follows that, word by word. */
+  const play = useCallback((b64: string) => {
+    const ctx = outCtxRef.current;
+    const gain = gainRef.current;
+    if (!ctx || !gain) return;
+    const bytes = base64ToBytes(b64);
+    const usable = bytes.byteLength - (bytes.byteLength % 2);
+    if (usable <= 4) return;
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, usable / 2);
+    const floats = pcm16ToFloat(pcm);
+    const buf = ctx.createBuffer(1, floats.length, LIVE_OUTPUT_RATE);
+    buf.copyToChannel(floats, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(gain);
+    const at = timelineRef.current.schedule(buf.duration, ctx.currentTime);
+    src.start(at);
+    sourcesRef.current.push(src);
+    src.onended = () => {
+      sourcesRef.current = sourcesRef.current.filter((x) => x !== src);
+    };
+  }, []);
 
-  const play = useCallback(
-    (b64: string) => {
-      const bytes = base64ToBytes(b64);
-      const usable = bytes.byteLength - (bytes.byteLength % 2);
-      if (usable <= 4) return;
-      const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, usable / 2);
-      const floats = pcm16ToFloat(pcm);
-      pendingRef.current.push(floats);
-      pendingSamplesRef.current += floats.length;
-      flushAudio(false);
-    },
-    [flushAudio]
-  );
+  const revealLoop = useCallback(() => {
+    if (!aliveRef.current) return;
+    rafRef.current = window.requestAnimationFrame(revealLoop);
+    const ctx = outCtxRef.current;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const tl = timelineRef.current;
+    const played = tl.playedSeconds(now);
+    const speaking = tl.started && now < tl.endsAt && played > 0;
+    if (speaking && statusRef.current !== "speaking") setStatusBoth("speaking");
+
+    /* Mouth from the analyser: what is audible right now. */
+    const analyser = analyserRef.current;
+    if (analyser && speaking) {
+      const data = new Uint8Array(analyser.fftSize);
+      analyser.getByteTimeDomainData(data);
+      let peak = 0;
+      for (let i = 0; i < data.length; i += 16) peak = Math.max(peak, Math.abs(data[i] - 128) / 128);
+      window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: peak > 0.045 } }));
+    }
+
+    /* Transcript words follow played audio, rate-capped. */
+    if (samTextRef.current) {
+      const words = transcriptWords(samTextRef.current);
+      const target = targetVisibleWords(words.length, played, tl.receivedSeconds, samCompleteRef.current);
+      const tNow = performance.now();
+      const elapsed = lastRevealRef.current ? (tNow - lastRevealRef.current) / 1000 : 0.016;
+      lastRevealRef.current = tNow;
+      const next = stepVisibleWords(samDisplayedRef.current, target, elapsed);
+      if (next !== samDisplayedRef.current && next > 0) {
+        samDisplayedRef.current = next;
+        const text = words.slice(0, next).join(" ");
+        setLines((prev) => {
+          const last = prev[prev.length - 1];
+          if (samLineOpenRef.current && last && last.who === "Sam") {
+            return [...prev.slice(0, -1), { who: "Sam", text }];
+          }
+          samLineOpenRef.current = true;
+          return [...prev.slice(-29), { who: "Sam", text }];
+        });
+      }
+    }
+
+    /* Turn drained: finish the line, back to listening. */
+    if (samCompleteRef.current && tl.started && now >= tl.endsAt) {
+      finalizeSamLine(true);
+      timelineRef.current.reset();
+      window.dispatchEvent(new CustomEvent("sam-mouth", { detail: { open: false } }));
+      if (aliveRef.current && statusRef.current === "speaking") setStatusBoth("listening");
+    }
+  }, [finalizeSamLine, setStatusBoth]);
 
   const startMic = useCallback(async (ws: WebSocket, stream: MediaStream) => {
     const ctx = new AudioContext();
@@ -192,6 +260,19 @@ export function SamVoicePanel({
     let batchSamples = 0;
     node.port.onmessage = (e) => {
       if (ws.readyState !== WebSocket.OPEN || mutedRef.current) return;
+      /* Echo guard: while Sam is audible, quiet mic energy is his
+         own voice coming back through the speakers. Sending it
+         makes the server think the user interrupted and cuts Sam
+         mid-line. Only a clearly louder voice barges in. */
+      const out = outCtxRef.current;
+      const tl = timelineRef.current;
+      if (out && tl.started && out.currentTime < tl.endsAt) {
+        const raw = e.data as Float32Array;
+        let sum = 0;
+        for (let i = 0; i < raw.length; i += 4) sum += raw[i] * raw[i];
+        const rms = Math.sqrt(sum / Math.max(1, raw.length / 4));
+        if (rms < 0.06) return;
+      }
       const resampled = resampleFloat(e.data as Float32Array, ctx.sampleRate, LIVE_INPUT_RATE);
       batch.push(resampled);
       batchSamples += resampled.length;
@@ -239,17 +320,25 @@ export function SamVoicePanel({
         throw new Error(data.message || "Sam's voice is not wired yet, and he will not fake it.");
       }
 
-      const outCtx = new AudioContext();
+      let outCtx: AudioContext;
+      try {
+        outCtx = new AudioContext({ latencyHint: "interactive", sampleRate: LIVE_OUTPUT_RATE });
+      } catch {
+        outCtx = new AudioContext({ latencyHint: "interactive" });
+      }
       outCtxRef.current = outCtx;
       await outCtx.resume().catch(() => {});
       const gain = outCtx.createGain();
       gain.gain.value = 1;
-      gain.connect(outCtx.destination);
+      const analyser = outCtx.createAnalyser();
+      analyser.fftSize = 512;
+      gain.connect(analyser);
+      analyser.connect(outCtx.destination);
       gainRef.current = gain;
-      nextTimeRef.current = 0;
-      pendingRef.current = [];
-      pendingSamplesRef.current = 0;
-      flushTimerRef.current = window.setInterval(() => flushAudio(false), 25);
+      analyserRef.current = analyser;
+      timelineRef.current.reset();
+      lastRevealRef.current = 0;
+      rafRef.current = window.requestAnimationFrame(revealLoop);
 
       const ws = new WebSocket(`${data.wsUrl}?access_token=${encodeURIComponent(data.token)}`);
       wsRef.current = ws;
@@ -266,26 +355,31 @@ export function SamVoicePanel({
           const sc = msg.serverContent;
           if (!sc) return;
           if (sc.inputTranscription?.text) {
+            if (samTextRef.current && !samCompleteRef.current) finalizeSamLine(false);
             addLine("You", sc.inputTranscription.text);
             if (thinkTimerRef.current !== null) window.clearTimeout(thinkTimerRef.current);
             thinkTimerRef.current = window.setTimeout(() => {
               if (aliveRef.current) setStatus((s) => (s === "speaking" ? s : "thinking"));
             }, 900);
           }
-          if (sc.outputTranscription?.text) {
-            if (thinkTimerRef.current !== null) window.clearTimeout(thinkTimerRef.current);
-            addLine("Sam", sc.outputTranscription.text);
-          }
           for (const part of sc.modelTurn?.parts || []) {
             if (part.inlineData?.data) play(part.inlineData.data);
           }
+          if (sc.outputTranscription?.text) {
+            if (thinkTimerRef.current !== null) window.clearTimeout(thinkTimerRef.current);
+            /* Buffer only. The reveal loop shows words as the
+               matching audio is heard, not in arrival sets. */
+            samTextRef.current = mergeTranscriptChunk(samTextRef.current, sc.outputTranscription.text);
+          }
           if (sc.turnComplete || sc.generationComplete) {
             openTurnRef.current = null;
-            flushAudio(true);
+            samCompleteRef.current = true;
+            if (!timelineRef.current.started) finalizeSamLine(true);
           }
           if (sc.interrupted) {
             openTurnRef.current = null;
-            clearPlayback();
+            finalizeSamLine(false);
+            clearPlayback(true);
             if (aliveRef.current) setStatusBoth("listening");
           }
         } catch { /* ignore malformed frame */ }
@@ -321,7 +415,7 @@ export function SamVoicePanel({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
-  }, [addLine, clearPlayback, flushAudio, play, setStatusBoth, startMic]);
+  }, [addLine, clearPlayback, finalizeSamLine, play, revealLoop, setStatusBoth, startMic]);
 
   useEffect(() => {
     if (!open) {
