@@ -10,6 +10,11 @@ import { SamMark, SAM_STATES, type SamState } from "./SamMark";
 import { SamVoicePanel } from "./SamVoicePanel";
 import { doksimSessionId } from "@/lib/session-id";
 import type { VoiceStatus } from "@/lib/live-voice";
+import { usePrivacyController, clearCachedConsents } from "@/lib/privacy/use-privacy-controller";
+import { ConsentModal } from "./privacy/ConsentModal";
+import { ReviewRedactSheet } from "./privacy/ReviewRedactSheet";
+import { PrivacySettingsPanel } from "./privacy/PrivacySettingsPanel";
+import { PrivacyFooterLinks } from "./privacy/PrivacyFooterLinks";
 
 /* Sam's room, v3. One continuous thread, Sam beside you,
    evidence kept beside the conversation. He speaks first; reading a
@@ -223,14 +228,14 @@ export function DoksimApp() {
     | { state: "loading" }
     | { state: "setup" }
     | { state: "guest"; error?: string }
-    | { state: "user"; user: { name: string; email: string; picture?: string } }
+    | { state: "user"; user: { sub?: string; name: string; email: string; picture?: string } }
   >({ state: "loading" });
   const [authRedirecting, setAuthRedirecting] = useState(false);
   useEffect(() => {
     let alive = true;
     fetch("/api/auth/me", { cache: "no-store" })
       .then((r) => r.json())
-      .then((data: { configured?: boolean; user?: { name: string; email: string; picture?: string } | null }) => {
+      .then((data: { configured?: boolean; user?: { sub?: string; name: string; email: string; picture?: string } | null }) => {
         if (!alive) return;
         const authParam = new URLSearchParams(window.location.search).get("auth");
         if (!data.configured || authParam === "setup") setAuth({ state: "setup" });
@@ -242,9 +247,22 @@ export function DoksimApp() {
   }, []);
   const signOut = async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    clearCachedConsents(auth.state === "user" ? auth.user.sub ?? null : null);
     setAuth({ state: "guest" });
     setMobileNav(false);
   };
+  const [privacySettingsOpen, setPrivacySettingsOpen] = useState(false);
+  const privacy = usePrivacyController({
+    isSignedIn: auth.state === "user",
+    userSub: auth.state === "user" ? auth.user.sub ?? null : null,
+    onAccountDeletedOrDeclined: ({ wipeLocalCases }) => {
+      clearCachedConsents(auth.state === "user" ? auth.user.sub ?? null : null);
+      if (wipeLocalCases && typeof window !== "undefined") {
+        [CASES_KEY, PEOPLE_KEY, FILES_KEY].forEach((key) => window.localStorage.removeItem(key));
+      }
+      window.location.href = "/";
+    },
+  });
   const [scene, setScene] = useState<Scene>("sit");
   const [tab, setTab] = useState<Tab>("today");
   const [turns, setTurns] = useState<Turn[]>([
@@ -672,16 +690,29 @@ ${callback}` }];
       || (pinned ? pinned.label.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2).some((w) => lower.includes(w)) : false);
     const usePinned = scene === "report" && !casual && threadIntent;
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
-        body: JSON.stringify({
-          message: userText,
-          history,
-          pinnedTranscript: usePinned && pinned ? pinned.transcript : "",
-          readSummary: usePinned ? readSummary : "",
+      const gated = await privacy.sendProtectedText({
+        text: userText,
+        source: "chat_message",
+        sendFn: (redacted) => fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
+          body: JSON.stringify({
+            message: redacted.text,
+            history,
+            pinnedTranscript: usePinned && pinned ? pinned.transcript : "",
+            readSummary: usePinned ? readSummary : "",
+            redaction_confirmed: redacted.redaction_confirmed,
+            redaction_version: redacted.redaction_version,
+            redaction_overrides: redacted.redaction_overrides,
+          }),
         }),
       });
+      if (gated.cancelled || !gated.response) {
+        setTalk(gated.finalText);
+        commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: gated.calmError || "No problem. Nothing was sent, and your draft is back in the box.", pending: false } : t));
+        return;
+      }
+      const res = gated.response;
       const data = (await res.json().catch(() => ({}))) as { reply?: string; error?: string; message?: string };
       if (res.ok && data.reply) {
         commitTurns(turnsRef.current.map((t) => t.id === pendingId ? { ...t, text: data.reply!, pending: false } : t));
@@ -978,14 +1009,26 @@ ${callback}` }];
     if (!transcript || isReading) return;
     setIsReading(true); setNotice("");
     try {
-      const res = await fetch("/api/read", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
-        body: JSON.stringify({
-          transcript, targetName: mask ? "" : targetName, contextType, userHunch,
-          register: { primaryAxis: "BOLD", edgeAxis: "BLUNT", directAxis: "DIRECT", trustAxis: userHunch.trim() ? "TESTING" : "TRUSTING" },
+      const gated = await privacy.sendProtectedText({
+        text: transcript,
+        source: pinned?.thumbs.length ? "extracted_file" : "pasted_conversation",
+        sendFn: (redacted) => fetch("/api/read", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
+          body: JSON.stringify({
+            transcript: redacted.text, targetName: mask ? "" : targetName, contextType, userHunch,
+            redaction_confirmed: redacted.redaction_confirmed,
+            redaction_version: redacted.redaction_version,
+            redaction_overrides: redacted.redaction_overrides,
+            register: { primaryAxis: "BOLD", edgeAxis: "BLUNT", directAxis: "DIRECT", trustAxis: userHunch.trim() ? "TESTING" : "TRUSTING" },
+          }),
         }),
       });
+      if (gated.cancelled || !gated.response) {
+        setNotice(gated.calmError || "Nothing was sent. Your reviewed words are untouched.");
+        return;
+      }
+      const res = gated.response;
       const data = (await res.json()) as { read?: SamReadResponse; message?: string };
       if (!res.ok || !data.read) {
         /* Honest failure only. A failed live read never becomes a
@@ -1113,6 +1156,10 @@ ${callback}` }];
               <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
                 className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
                 <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
+              </button>
+              <button type="button" onClick={() => { setPrefsOpen(false); setPrivacySettingsOpen(true); }}
+                className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
+                <span>Privacy &amp; data</span><span className="text-ink-muted">Open</span>
               </button>
               <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device. Your Google account only opens the door.</p>
               <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
@@ -1408,6 +1455,10 @@ ${callback}` }];
                   <button type="button" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} onClick={toggleTheme}
                     className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
                     <span>Theme</span><span className="text-ink-muted">{theme === "light" ? "Light" : "Dark"}</span>
+                  </button>
+                  <button type="button" onClick={() => { setPrefsOpen(false); setPrivacySettingsOpen(true); }}
+                    className="w-full flex items-center justify-between rounded-[14px] px-3 py-2.5 text-[13.5px] hover:bg-surface-muted border border-hairline">
+                    <span>Privacy &amp; data</span><span className="text-ink-muted">Open</span>
                   </button>
                   <p className="text-[12px] leading-snug text-ink-muted px-1">Cases and notebook stay on this device.</p>
                   <button type="button" className="btn-quiet !py-1" onClick={() => setPrefsOpen(false)}>Close</button>
@@ -1771,7 +1822,20 @@ ${callback}` }];
         )}
       </aside>
 
-      <SamVoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} onStatus={setVoiceStatus} />
+      <SamVoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} onStatus={setVoiceStatus} isSignedIn={auth.state === "user"} privacy={privacy} />
+      {privacySettingsOpen && auth.state === "user" && (
+        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3" role="presentation">
+          <div role="dialog" aria-modal="true" aria-label="Privacy and data settings" className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-[28px] border border-hairline bg-surface p-3 sm:p-4 shadow-lift">
+            <div className="mb-2 flex items-center justify-between gap-3 px-1">
+              <PrivacyFooterLinks showReopenConsent={privacy.declinedRequired} onReopenConsent={() => privacy.openConsentModalManual()} />
+              <button type="button" onClick={() => setPrivacySettingsOpen(false)} className="btn-quiet !px-3 !py-1.5 text-[12px]">Close</button>
+            </div>
+            <PrivacySettingsPanel consents={privacy.consents} onRefreshConsents={privacy.refreshConsents} onAccountDeleted={privacy.onAccountDeletedOrDeclined} />
+          </div>
+        </div>
+      )}
+      <ConsentModal open={Boolean(privacy.consentModal)} missing={privacy.consentModal?.missing ?? []} dismissible={privacy.consentModal?.dismissible ?? true} onComplete={privacy.handleConsentModalComplete} onDecline={privacy.handleConsentModalDecline} />
+      <ReviewRedactSheet open={Boolean(privacy.reviewSheet)} initialText={privacy.reviewSheet?.initialText ?? ""} flaggedCategories={privacy.reviewSheet?.flaggedCategories} bannerMessage={privacy.reviewSheet?.bannerMessage} existingTokenMap={privacy.reviewSheet?.existingTokenMap} onConfirm={privacy.handleReviewConfirm} onCancel={privacy.handleReviewCancel} />
       <CaseDrawer open={drawerOpen} initialFileId={drawerFileId} unlockedIds={unlockedFiles}
         theme={theme} onUnlockFile={unlockFile} onClose={() => setDrawerOpen(false)} />
     </div>

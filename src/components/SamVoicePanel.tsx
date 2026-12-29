@@ -3,6 +3,9 @@ import { doksimSessionId } from "@/lib/session-id";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { SamMark } from "./SamMark";
+import type { PrivacyController } from "@/lib/privacy/use-privacy-controller";
+import { useVoiceConsentGate } from "@/lib/privacy/use-voice-consent-gate";
+import { VoiceConsentSheet } from "./privacy/VoiceConsentSheet";
 import {
   LIVE_INPUT_RATE,
   LIVE_OUTPUT_RATE,
@@ -42,11 +45,18 @@ export function SamVoicePanel({
   open,
   onClose,
   onStatus,
+  isSignedIn = false,
+  privacy,
 }: {
   open: boolean;
   onClose: () => void;
   onStatus?: (status: VoiceStatus) => void;
+  isSignedIn?: boolean;
+  privacy?: PrivacyController;
 }) {
+  const voiceConsent = useVoiceConsentGate({ isSignedIn, privacy });
+  const voiceConsentRef = useRef(voiceConsent);
+  voiceConsentRef.current = voiceConsent;
   const [status, setStatus] = useState<VoiceStatus>("idle");
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState("");
@@ -68,6 +78,8 @@ export function SamVoicePanel({
   const samLineOpenRef = useRef(false);
   const lastRevealRef = useRef(0);
   const thinkTimerRef = useRef<number | null>(null);
+  const heartbeatTimerRef = useRef<number | null>(null);
+  const voiceStartedAtRef = useRef(0);
   const aliveRef = useRef(false);
   const startedRef = useRef(false);
   const mutedRef = useRef(false);
@@ -134,6 +146,9 @@ export function SamVoicePanel({
     rafRef.current = null;
     if (thinkTimerRef.current !== null) window.clearTimeout(thinkTimerRef.current);
     thinkTimerRef.current = null;
+    if (heartbeatTimerRef.current !== null) window.clearInterval(heartbeatTimerRef.current);
+    heartbeatTimerRef.current = null;
+    voiceStartedAtRef.current = 0;
     try { wsRef.current?.close(); } catch { /* already closed */ }
     wsRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -153,6 +168,39 @@ export function SamVoicePanel({
     setMuted(false);
     setStatusBoth("idle");
   }, [clearPlayback, setStatusBoth]);
+
+  /* P0.2 voice metering: heartbeat every 30s while Live is open.
+     Server caps daily/session voice seconds and the runtime kill
+     switch; a 429/503 here ends the session cleanly. */
+  const startHeartbeat = useCallback(() => {
+    if (heartbeatTimerRef.current !== null) window.clearInterval(heartbeatTimerRef.current);
+    voiceStartedAtRef.current = Date.now();
+    heartbeatTimerRef.current = window.setInterval(() => {
+      if (!aliveRef.current) return;
+      const elapsedSeconds = Math.floor((Date.now() - voiceStartedAtRef.current) / 1000);
+      void fetch("/api/voice/heartbeat", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-doksim-session": doksimSessionId() },
+        body: JSON.stringify({ elapsedSeconds }),
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as {
+            continue?: boolean;
+            message?: string;
+          };
+          if (!aliveRef.current) return;
+          if (!res.ok || data.continue === false) {
+            setError(data.message || "Voice time for today is used up. Typing still works.");
+            stop();
+            setStatusBoth("error");
+          }
+        })
+        .catch(() => {
+          /* Transient network blip: next heartbeat retries; server
+             quota still bounds total voice spend. */
+        });
+    }, 30_000);
+  }, [setStatusBoth, stop]);
 
   const addLine = useCallback((who: Line["who"], text: string) => {
     if (!text.trim()) return;
@@ -300,6 +348,14 @@ export function SamVoicePanel({
     setStatusBoth("connecting");
     aliveRef.current = true;
     try {
+      const consentOk = await voiceConsentRef.current.ensureVoiceConsent();
+      if (!consentOk) {
+        aliveRef.current = false;
+        startedRef.current = false;
+        setError("Live voice needs your voice permission first. Nothing was recorded or sent.");
+        setStatusBoth("idle");
+        return;
+      }
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Microphone needs a secure page. Open Doksim over HTTPS, then try again.");
       }
@@ -307,7 +363,17 @@ export function SamVoicePanel({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       streamRef.current = stream;
-      const res = await fetch("/api/voice-session", { method: "POST", headers: { "x-doksim-session": doksimSessionId() } });
+      const mintCall = () => fetch("/api/voice-session", { method: "POST", headers: { "content-type": "application/json", "x-doksim-session": doksimSessionId() }, body: "{}" });
+      const res = await voiceConsentRef.current.mintVoiceTokenWithConsent(mintCall);
+      if (!res) {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        aliveRef.current = false;
+        startedRef.current = false;
+        setError("Live voice needs your voice permission first. Nothing was recorded or sent.");
+        setStatusBoth("idle");
+        return;
+      }
       const data = (await res.json().catch(() => ({}))) as {
         ready?: boolean;
         token?: string;
@@ -350,6 +416,7 @@ export function SamVoicePanel({
           const msg = JSON.parse(typeof ev.data === "string" ? ev.data : await (ev.data as Blob).text());
           if (msg.setupComplete) {
             setStatusBoth("listening");
+            startHeartbeat();
             await startMic(ws, stream);
           }
           const sc = msg.serverContent;
@@ -415,7 +482,7 @@ export function SamVoicePanel({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
-  }, [addLine, clearPlayback, finalizeSamLine, play, revealLoop, setStatusBoth, startMic]);
+  }, [addLine, clearPlayback, finalizeSamLine, play, revealLoop, setStatusBoth, startHeartbeat, startMic]);
 
   useEffect(() => {
     if (!open) {
@@ -517,7 +584,14 @@ export function SamVoicePanel({
             End
           </button>
         </div>
+        {voiceConsent.declinedNotice && (
+          <div className="mt-3 rounded-[20px] border border-hairline bg-paper p-3 text-[12.5px] text-ink-secondary">
+            Live voice needs your voice permission first.{" "}
+            <button type="button" onClick={voiceConsent.openSheet} className="font-semibold text-accent underline">Review voice permission</button>
+          </div>
+        )}
         <p className="composer-privacy">Live voice · Mic streams only while this panel is open</p>
+        <VoiceConsentSheet open={voiceConsent.sheetOpen} onGranted={voiceConsent.handleGranted} onDeclined={voiceConsent.handleDeclined} />
       </div>
     </div>
   );

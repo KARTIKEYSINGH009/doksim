@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readSession } from "@/lib/auth";
+import { guardAiRoute } from "@/lib/security/ai-guard";
+import { FEATURE_REQUIRED_CONSENTS } from "@/lib/privacy/consent";
+import { enforceConsentGate } from "@/lib/privacy/gate";
+import { safeServerLog } from "@/lib/privacy/log-scrub";
+import { refundQuota } from "@/lib/ratelimit/limiter";
 import { liveSetup, LIVE_WS } from "@/lib/live-voice";
 import { serverEnv } from "@/lib/server-env";
-import { checkLimits, getClientIp, getSessionId, limitMessage } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,29 +43,15 @@ async function mintToken(key: string, model: string, voiceName: string): Promise
 }
 
 export async function POST(req: NextRequest) {
-  const user = readSession(req);
-  if (!user) {
-    return NextResponse.json(
-      { ready: false, error: "unauthorized", message: "Sign in with Google first. Sam only talks to signed-in guests." },
-      { status: 401, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-  const ip = getClientIp(req);
-  const rl = checkLimits("voice", ip, getSessionId(req), user.sub);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      {
-        ready: false,
-        error: "rate_limited",
-        reason: rl.reason,
-        message: limitMessage("voice", rl),
-      },
-      { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds), "Cache-Control": "no-store" } }
-    );
-  }
+  const guard = await guardAiRoute(req, "voice_mint");
+  if (!guard.ok) return guard.errorResponse;
+
+  const consentGate = await enforceConsentGate(guard.session.sub, FEATURE_REQUIRED_CONSENTS.voice);
+  if (!consentGate.ok) { await refundQuota(guard.receipt); return consentGate.errorResponse; }
 
   const apiKey = serverEnv("GEMINI", "API", "KEY") || serverEnv("GEMINI", "LIVE", "API", "KEY");
   if (!apiKey) {
+    await refundQuota(guard.receipt);
     return NextResponse.json(
       {
         ready: false,
@@ -85,15 +74,16 @@ export async function POST(req: NextRequest) {
       const token = await mintToken(apiKey, model, voiceName);
       return NextResponse.json(
         { ready: true, token, model, voiceName, wsUrl: LIVE_WS },
-        { status: 200, headers: { "Cache-Control": "no-store" } }
+        { status: 200, headers: { "Cache-Control": "no-store", ...guard.rateLimitHeaders } }
       );
     } catch {
       // Upstream detail stays server-side; it can carry account text.
-      console.error(`[doksim] gemini voice token failed model=${model}`);
+      safeServerLog("error", "voice_token_failed", { model });
       lastError = "token";
     }
   }
 
+  await refundQuota(guard.receipt);
   return NextResponse.json(
     {
       ready: false,

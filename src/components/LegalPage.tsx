@@ -4,10 +4,12 @@ import type { ReactNode } from "react";
 export function LegalPage({
   title,
   intro,
+  updated = "23 December 2026",
   children,
 }: {
   title: string;
   intro: string;
+  updated?: string;
   children: ReactNode;
 }) {
   return (
@@ -21,7 +23,7 @@ export function LegalPage({
             {title}
           </h1>
           <p className="mt-4 text-[16px] leading-relaxed text-ink-secondary">{intro}</p>
-          <p className="mt-4 text-[13px] text-ink-muted">Last updated: 23 December 2026</p>
+          <p className="mt-4 text-[13px] text-ink-muted">Last updated: {updated}</p>
         </header>
 
         <div className="legal-copy py-8">{children}</div>
