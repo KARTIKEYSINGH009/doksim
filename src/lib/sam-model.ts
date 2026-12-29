@@ -1,4 +1,5 @@
 import { serverEnv } from "@/lib/server-env";
+import type { QuotaReceipt } from "@/lib/ratelimit/limiter";
 
 /* Sam model providers, server only. Groq first, Gemini fallback.
    Groq retired llama-3.3-70b-versatile for free/developer tiers on
@@ -7,6 +8,16 @@ import { serverEnv } from "@/lib/server-env";
 
 export type SamTurn = { role: "user" | "assistant"; content: string };
 
+export type FallbackGateResult =
+  | { allowed: true; receipt: QuotaReceipt }
+  | {
+      allowed: false;
+      httpStatus: number;
+      code: string;
+      message: string;
+      retryAfterSeconds: number;
+    };
+
 type GenerateParams = {
   system: string;
   history?: SamTurn[];
@@ -14,7 +25,21 @@ type GenerateParams = {
   temperature: number;
   maxTokens: number;
   json?: boolean;
+  /* P0.2: called only when Groq fails, before any Gemini spend.
+     Returning allowed:false blocks the fallback (separate bucket). */
+  beforeFallback?: () => Promise<FallbackGateResult>;
 };
+
+export type SamGenerateOutcome =
+  | { kind: "ok"; result: SamModelResult; fallbackReceipt?: QuotaReceipt }
+  | {
+      kind: "fallback_blocked";
+      httpStatus: number;
+      code: string;
+      message: string;
+      retryAfterSeconds: number;
+    }
+  | { kind: "failed"; fallbackReceipt?: QuotaReceipt };
 
 export type SamModelResult = { text: string; provider: "groq" | "gemini"; model: string };
 
@@ -125,6 +150,26 @@ export function hasSamModelKey(): boolean {
   );
 }
 
-export async function generateSamText(params: GenerateParams): Promise<SamModelResult | null> {
-  return (await tryGroq(params)) ?? (await tryGemini(params));
+export async function generateSamText(params: GenerateParams): Promise<SamGenerateOutcome> {
+  const groq = await tryGroq(params);
+  if (groq) return { kind: "ok", result: groq };
+
+  let fallbackReceipt: QuotaReceipt | undefined;
+  if (params.beforeFallback) {
+    const gate = await params.beforeFallback();
+    if (!gate.allowed) {
+      return {
+        kind: "fallback_blocked",
+        httpStatus: gate.httpStatus,
+        code: gate.code,
+        message: gate.message,
+        retryAfterSeconds: gate.retryAfterSeconds,
+      };
+    }
+    fallbackReceipt = gate.receipt;
+  }
+
+  const gemini = await tryGemini(params);
+  if (gemini) return { kind: "ok", result: gemini, fallbackReceipt };
+  return { kind: "failed", fallbackReceipt };
 }
