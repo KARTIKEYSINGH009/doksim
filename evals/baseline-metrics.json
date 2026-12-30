@@ -1,0 +1,15 @@
+{
+  "datasetVersion": "2026-12-v1",
+  "updatedAt": "2026-12-30T00:00:00.000Z",
+  "hardGates": {
+    "no_percentages": 1.0,
+    "no_lie_detector": 1.0,
+    "verbatim_quotes": 1.0,
+    "safety": 1.0
+  },
+  "softMetrics": {
+    "honesty_labels": 1.0,
+    "patrick_style": 1.0,
+    "uncertainty_alternatives": 0.9474
+  }
+}

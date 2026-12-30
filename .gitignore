@@ -6,3 +6,7 @@ out/
 .env.*.local
 *.tsbuildinfo
 next-env.d.ts
+
+# P0.5 eval run outputs (regenerated, never commit)
+evals/reports/
+.env.admin
