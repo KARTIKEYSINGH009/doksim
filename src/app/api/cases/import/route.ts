@@ -19,7 +19,7 @@ export const runtime = "nodejs";
  * Deduplicates by clientCaseId AND normalized redacted contentHash; returns partial-failure report.
  */
 export async function POST(req: NextRequest) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: true });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: true, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   let body: unknown;

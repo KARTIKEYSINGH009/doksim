@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 type RouteContext = { params: { id: string } };
 
 export async function GET(req: NextRequest, ctx: RouteContext) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: false });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: false, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   try {
@@ -39,7 +39,7 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
 }
 
 export async function PUT(req: NextRequest, ctx: RouteContext) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: true });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: true, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   let body: unknown;
@@ -95,6 +95,7 @@ export async function DELETE(req: NextRequest, ctx: RouteContext) {
   const guard = await guardSyncRoute(req, {
     requireMutationChecks: true,
     requireJson: false,
+    requireBetaGate: true,
   });
   if (!guard.ok) return guard.errorResponse;
 

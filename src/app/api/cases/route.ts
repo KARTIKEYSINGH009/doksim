@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: NextRequest) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: false });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: false, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   const limitParam = Number(req.nextUrl.searchParams.get("limit") ?? "20");
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: true });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: true, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   let body: unknown;

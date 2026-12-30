@@ -47,12 +47,14 @@ export function SamVoicePanel({
   onStatus,
   isSignedIn = false,
   privacy,
+  executeWithBetaRecovery,
 }: {
   open: boolean;
   onClose: () => void;
   onStatus?: (status: VoiceStatus) => void;
   isSignedIn?: boolean;
   privacy?: PrivacyController;
+  executeWithBetaRecovery?: (requestFn: () => Promise<Response>) => Promise<Response>;
 }) {
   const voiceConsent = useVoiceConsentGate({ isSignedIn, privacy });
   const voiceConsentRef = useRef(voiceConsent);
@@ -364,7 +366,10 @@ export function SamVoicePanel({
       });
       streamRef.current = stream;
       const mintCall = () => fetch("/api/voice-session", { method: "POST", headers: { "content-type": "application/json", "x-doksim-session": doksimSessionId() }, body: "{}" });
-      const res = await voiceConsentRef.current.mintVoiceTokenWithConsent(mintCall);
+      const betaMintCall = executeWithBetaRecovery
+        ? () => executeWithBetaRecovery(mintCall)
+        : mintCall;
+      const res = await voiceConsentRef.current.mintVoiceTokenWithConsent(betaMintCall);
       if (!res) {
         stream.getTracks().forEach((t) => t.stop());
         streamRef.current = null;

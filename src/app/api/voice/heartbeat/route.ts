@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guardAiRoute } from "@/lib/security/ai-guard";
 import { refundQuota } from "@/lib/ratelimit/limiter";
+import { recordMetricEvent } from "@/lib/observability/metrics";
 import {
   CALM_SAM_MESSAGES,
   VOICE_HEARTBEAT_INCREMENT_SEC,
@@ -60,6 +61,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (Math.floor(elapsedSeconds / 60) > Math.floor(Math.max(0, elapsedSeconds - 30) / 60)) {
+    void recordMetricEvent("voice_minute", { userSub: guard.session.sub });
+  }
   return NextResponse.json(
     {
       ok: true,

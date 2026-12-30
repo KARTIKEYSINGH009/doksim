@@ -5,6 +5,8 @@ import { enforceConsentGate, enforceRedactionGate } from "@/lib/privacy/gate";
 import { consumeFallbackQuota, refundQuota } from "@/lib/ratelimit/limiter";
 import { SAM_CHAT_SYSTEM_PROMPT, buildChatUserMessage, sanitizeChatReply } from "@/lib/sam-chat";
 import { generateSamText, hasSamModelKey } from "@/lib/sam-model";
+import { validateAndRepairChatReply } from "@/lib/eval/guardrails";
+import { recordMetricEvent } from "@/lib/observability/metrics";
 import {
   MAX_CHAT_HISTORY_CHARS,
   MAX_CHAT_HISTORY_TURNS,
@@ -166,7 +168,13 @@ export async function POST(req: NextRequest) {
     );
   }
   const result = outcome.kind === "ok" ? outcome.result : null;
-  const reply = result ? sanitizeChatReply(result.text) : "";
+  const sanitized = result ? sanitizeChatReply(result.text) : "";
+  // P0.5 guardrail: deterministic repair only. No regeneration call,
+  // so a violating reply never spends extra provider quota.
+  const guardrail = sanitized
+    ? await validateAndRepairChatReply(sanitized, { route: "/api/chat" })
+    : null;
+  const reply = guardrail?.reply ?? "";
   if (!reply) {
     await refundQuota(guard.receipt);
     if (outcome.fallbackReceipt) await refundQuota(outcome.fallbackReceipt);
@@ -175,6 +183,13 @@ export async function POST(req: NextRequest) {
       { status: 502 }
     );
   }
+  void recordMetricEvent("chat_turn", { userSub: guard.session.sub });
+    if (result?.usage?.promptTokens)
+      void recordMetricEvent(`tokens_in_${result.provider}` as const, { amount: result.usage.promptTokens });
+    if (result?.usage?.completionTokens)
+      void recordMetricEvent(`tokens_out_${result.provider}` as const, { amount: result.usage.completionTokens });
+  if (outcome.fallbackReceipt) void recordMetricEvent("fallback_used");
+  if (guardrail?.repaired) void recordMetricEvent("guardrail_repair");
   return NextResponse.json(
     { reply, mode: "live", provider: result?.provider },
     {

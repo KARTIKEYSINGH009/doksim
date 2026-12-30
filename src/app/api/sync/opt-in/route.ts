@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
-  const guard = await guardSyncRoute(req, { requireMutationChecks: true });
+  const guard = await guardSyncRoute(req, { requireMutationChecks: true, requireBetaGate: true });
   if (!guard.ok) return guard.errorResponse;
 
   let body: unknown;

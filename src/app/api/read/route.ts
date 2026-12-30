@@ -6,6 +6,8 @@ import { safeServerLog } from "@/lib/privacy/log-scrub";
 import { consumeFallbackQuota, refundQuota } from "@/lib/ratelimit/limiter";
 import { SAM_V1_3_SYSTEM_PROMPT, buildUserReadMessage } from "@/lib/sam-prompt";
 import { validateAndSanitizeRead } from "@/lib/validate-read";
+import { validateAndRepairRead } from "@/lib/eval/guardrails";
+import { recordMetricEvent } from "@/lib/observability/metrics";
 import { generateSamText, hasSamModelKey } from "@/lib/sam-model";
 import {
   MAX_HUNCH_CHARS,
@@ -159,7 +161,19 @@ export async function POST(req: NextRequest) {
   }
   try {
     const parsed = JSON.parse(result.text) as Record<string, unknown>;
-    const sanitized = validateAndSanitizeRead(parsed, transcript);
+    const guardrail = await validateAndRepairRead(
+      transcript,
+      validateAndSanitizeRead(parsed, transcript),
+      { route: "/api/read" }
+    );
+    const sanitized = guardrail.read;
+    void recordMetricEvent("read", { userSub: guard.session.sub });
+    if (result?.usage?.promptTokens)
+      void recordMetricEvent(`tokens_in_${result.provider}` as const, { amount: result.usage.promptTokens });
+    if (result?.usage?.completionTokens)
+      void recordMetricEvent(`tokens_out_${result.provider}` as const, { amount: result.usage.completionTokens });
+    if (outcome.fallbackReceipt) void recordMetricEvent("fallback_used");
+    if (guardrail.repaired) void recordMetricEvent("guardrail_repair");
     return NextResponse.json(
       { read: sanitized, mode: "live", provider: result.provider },
       {
