@@ -5,7 +5,9 @@ import ws from "ws";
 import { getEnv, isSyncAvailable, type ServerEnv } from "@/lib/env";
 import * as baseSchema from "@/lib/db/schema";
 import * as privacySchema from "@/lib/db/privacy-schema";
-const schema = { ...baseSchema, ...privacySchema };
+import * as betaSchema from "@/lib/db/beta-schema";
+const schema = { ...baseSchema, ...privacySchema, ...betaSchema };
+export { schema as doksimSchema };
 
 /**
  * Option A (P0.3.1 Fix):
@@ -70,6 +72,11 @@ export function getPrivacyDb(env: ServerEnv = getEnv()): DoksimDb | null {
   }
   if (!cachedDb) cachedDb = drizzle(cachedPool, { schema });
   return cachedDb;
+}
+
+/** Beta/privacy account DB: independent of SYNC_ENABLED, same pooled doksim_app connection. */
+export function getBetaDb(env: ServerEnv = getEnv()): DoksimDb | null {
+  return getPrivacyDb(env);
 }
 
 export function getDb(env: ServerEnv = getEnv()): DoksimDb | null {

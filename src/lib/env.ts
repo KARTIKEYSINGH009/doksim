@@ -107,6 +107,22 @@ const serverEnvSchema = z.object({
   RETENTION_TOMBSTONE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   RETENTION_AUDIT_LOG_DAYS: z.coerce.number().int().min(30).max(3650).default(180),
 
+  // P0.6 observability/admin (all optional; features fail closed/disabled when absent)
+  SENTRY_DSN: z.string().optional().transform((v) => (v && v.trim() ? v.trim() : undefined)).optional(),
+  NEXT_PUBLIC_SENTRY_DSN: z.string().optional().transform((v) => (v && v.trim() ? v.trim() : undefined)).optional(),
+  SENTRY_ENVIRONMENT: z.string().optional(),
+  ADMIN_EMAILS: z.string().optional(),
+  CRON_SECRET: z.string().optional().transform((v) => (v && v.trim() ? v.trim() : undefined)).optional(),
+  ALERT_WEBHOOK_URL: z.string().url().optional().or(z.literal("").transform(() => undefined)),
+
+  // P0.7 closed beta. Gate stays off until migration 0005 and staging proof.
+  BETA_GATE_ENABLED: boolStringSchema,
+  NEXT_PUBLIC_BETA_GATE_ENABLED: boolStringSchema,
+  BETA_MAX_MEMBERS: z.coerce.number().int().min(1).max(100).default(20),
+  BETA_INVITE_PEPPER: z.string().optional().transform((v)=>(v&&v.trim()?v.trim():undefined)),
+  BETA_INVITE_PEPPER_PREVIOUS: z.string().optional().transform((v)=>(v&&v.trim()?v.trim():undefined)),
+  BETA_ALLOWLIST_EMAILS: z.string().optional(),
+
   // Vercel system vars (optional outside Vercel)
   VERCEL_ENV: z.enum(["production", "preview", "development"]).optional(),
   VERCEL_GIT_COMMIT_REF: z.string().optional(),
@@ -206,6 +222,13 @@ export function getEnv(source: NodeJS.ProcessEnv = process.env): ServerEnv {
     throw new Error(
       `[Doksim Env Validation Failed] SYNC_ENABLED=true requires DATABASE_URL when APP_ENV=${env.APP_ENV}`
     );
+  }
+
+  if (env.APP_ENV !== "development" && env.BETA_GATE_ENABLED) {
+    if (!env.DATABASE_URL) throw new Error("[Doksim Env Validation Failed] BETA_GATE_ENABLED=true requires DATABASE_URL");
+    if (!env.BETA_INVITE_PEPPER || env.BETA_INVITE_PEPPER.length < 32) throw new Error("[Doksim Env Validation Failed] BETA_GATE_ENABLED=true requires BETA_INVITE_PEPPER of at least 32 characters");
+    if (env.BETA_INVITE_PEPPER === env.SESSION_SIGNING_SECRET || env.BETA_INVITE_PEPPER === env.SESSION_SIGNING_SECRET_PREVIOUS) throw new Error("[Doksim Env Validation Failed] BETA_INVITE_PEPPER must be independent of session secrets");
+    if (env.BETA_INVITE_PEPPER_PREVIOUS && env.BETA_INVITE_PEPPER_PREVIOUS.length < 32) throw new Error("[Doksim Env Validation Failed] BETA_INVITE_PEPPER_PREVIOUS must be at least 32 characters");
   }
 
   if (source === process.env) {
