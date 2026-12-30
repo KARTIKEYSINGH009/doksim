@@ -12,6 +12,7 @@ import { REDACTION_VERSION } from "@/lib/privacy/redact";
 import type { RedactionOverrideDigest } from "@/lib/privacy/redaction-state";
 import { scanIncomingTextForPii } from "@/lib/privacy/pii-check";
 import { safeServerLog } from "@/lib/privacy/log-scrub";
+import { recordMetricEvent } from "@/lib/observability/metrics";
 
 export interface PrivacyGateFlags {
   consentGateEnabled: boolean;
@@ -78,6 +79,7 @@ export async function enforceConsentGate(
   );
 
   if (!check.allowed) {
+    void recordMetricEvent("consent_required");
     return {
       ok: false,
       errorResponse: NextResponse.json(
@@ -168,6 +170,7 @@ export async function enforceRedactionGate(
 
   const scan = scanIncomingTextForPii(payload.text, overrides);
   if (scan.hasPii) {
+    void recordMetricEvent("pii_rejected");
     // Log counts & categories ONLY — never raw PII or text
     safeServerLog("warn", "pii_detected_rejected", {
       route: routeName,

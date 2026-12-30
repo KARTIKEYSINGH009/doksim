@@ -19,7 +19,7 @@ export function buildDoksimCsp(options?: { isHttps?: boolean }): string {
     "worker-src 'self' blob:",
     // Gemini Live WebSocket + ephemeral-token API; local WASM/model blobs.
     // Groq is called server-side only and does NOT belong in browser connect-src.
-    "connect-src 'self' blob: data: https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com",
+    "connect-src 'self' blob: data: https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io",
     "media-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

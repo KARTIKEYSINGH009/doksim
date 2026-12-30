@@ -49,6 +49,13 @@ export class FakeRedis implements RedisLike {
     return next;
   }
 
+  async incrby(key: string, amount: number): Promise<number> {
+    this.checkThrow();
+    const next = Number(this.store.get(key) ?? "0") + amount;
+    this.store.set(key, String(next));
+    return next;
+  }
+
   async expire(key: string, seconds: number): Promise<number> {
     this.checkThrow();
     if (!this.store.has(key)) return 0;

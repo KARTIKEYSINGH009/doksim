@@ -12,6 +12,9 @@ import { extractClientIp } from "@/lib/security/identifiers";
 import { consumeQuota, type QuotaReceipt } from "@/lib/ratelimit/limiter";
 import type { QuotaFeature } from "@/lib/ratelimit/config";
 import type { RedisLike } from "@/lib/redis";
+import { recordMetricEvent } from "@/lib/observability/metrics";
+import { enforceBetaGate } from "@/lib/beta/gate";
+import { BetaStoreUnavailableError, type BetaRepository } from "@/lib/beta/repository";
 
 export type AiGuardResult =
   | {
@@ -37,9 +40,10 @@ export type AiGuardResult =
  * Strict execution order:
  *   1. Auth (requireSession + per-user Redis revoked_ver check) -> 401
  *   2. Origin + JSON Content-Type -> 403 / 415
+ *   2b. Beta gate (inert when BETA_GATE_ENABLED=false) -> 403 BETA_ACCESS_REQUIRED
  *   3. Kill switch (env + Redis) -> 503 (calm Sam-style JSON)
  *   4. 3-bucket atomic rate limit (global, per-user, per-IP + burst) -> 429 + Retry-After
- *   5. Handler proceeds
+ *   5. Handler proceeds (consent/redaction gates run in route, after beta)
  */
 export async function guardAiRoute(
   req: NextRequest,
@@ -50,6 +54,8 @@ export async function guardAiRoute(
     env?: ServerEnv;
     redis?: RedisLike | null;
     sessionOverride?: SessionData | null;
+    betaRepo?: BetaRepository;
+    betaGateEnabled?: boolean;
   }
 ): Promise<AiGuardResult> {
   const env = options?.env ?? tryGetEnv();
@@ -78,6 +84,7 @@ export async function guardAiRoute(
     }
   } catch (err) {
     if (err instanceof UnauthorizedError) {
+      void recordMetricEvent("auth_failure", { env, redis: options?.redis });
       return {
         ok: false,
         session: null,
@@ -98,6 +105,7 @@ export async function guardAiRoute(
     redis: options?.redis,
   });
   if (revoked) {
+    void recordMetricEvent("auth_failure", { env, redis: options?.redis });
     return {
       ok: false,
       session: null,
@@ -147,6 +155,46 @@ export async function guardAiRoute(
     throw err;
   }
 
+  // 2b. Beta gate before any quota burn (chat/read/voice mint/heartbeat).
+  try {
+    const betaGate = await enforceBetaGate({
+      userSub: session.sub,
+      email: session.user.email,
+      name: session.user.name,
+      emailVerified: true,
+      repo: options?.betaRepo,
+      enabled: options?.betaGateEnabled ?? env.BETA_GATE_ENABLED,
+      adminEmailsRaw: env.ADMIN_EMAILS,
+      allowlistRaw: env.BETA_ALLOWLIST_EMAILS,
+      cohortCap: env.BETA_MAX_MEMBERS,
+    });
+    if (!betaGate.allowed) {
+      return {
+        ok: false,
+        session: null,
+        clientIp: null,
+        receipt: null,
+        rateLimitHeaders: null,
+        errorResponse: betaGate.errorResponse,
+      };
+    }
+  } catch (err) {
+    if (err instanceof BetaStoreUnavailableError) {
+      return {
+        ok: false,
+        session: null,
+        clientIp: null,
+        receipt: null,
+        rateLimitHeaders: null,
+        errorResponse: NextResponse.json(
+          { error: "beta_store_unavailable", message: err.message },
+          { status: 503, headers: { "Cache-Control": "no-store" } }
+        ),
+      };
+    }
+    throw err;
+  }
+
   // 3 & 4. Kill switch + 3-bucket atomic rate limit
   const clientIp = extractClientIp(req);
   const decision = await consumeQuota({
@@ -159,6 +207,14 @@ export async function guardAiRoute(
   });
 
   if (!decision.allowed) {
+    void recordMetricEvent(
+      decision.code === "KILL_SWITCH_ACTIVE"
+        ? "kill_switch_hit"
+        : decision.code === "RATE_LIMIT_UNAVAILABLE"
+          ? "guard_503"
+          : "rate_limited",
+      { env, redis: options?.redis }
+    );
     const headers: Record<string, string> = {
       "Cache-Control": "no-store, max-age=0",
       "Retry-After": String(decision.retryAfterSeconds),

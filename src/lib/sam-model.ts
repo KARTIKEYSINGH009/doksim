@@ -41,7 +41,12 @@ export type SamGenerateOutcome =
     }
   | { kind: "failed"; fallbackReceipt?: QuotaReceipt };
 
-export type SamModelResult = { text: string; provider: "groq" | "gemini"; model: string };
+export type SamModelResult = {
+  text: string;
+  provider: "groq" | "gemini";
+  model: string;
+  usage?: { promptTokens?: number; completionTokens?: number };
+};
 
 function logUpstream(provider: string, model: string, status: number | string) {
   console.error(`[doksim] ${provider} upstream failed model=${model} status=${status}`);
@@ -73,13 +78,24 @@ async function tryGroq(params: GenerateParams): Promise<SamModelResult | null> {
       logUpstream("groq", model, res.status);
       return null;
     }
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
     const text = data.choices?.[0]?.message?.content?.trim();
     if (!text) {
       logUpstream("groq", model, "empty");
       return null;
     }
-    return { text, provider: "groq", model };
+    return {
+      text,
+      provider: "groq",
+      model,
+      usage: {
+        promptTokens: data.usage?.prompt_tokens,
+        completionTokens: data.usage?.completion_tokens,
+      },
+    };
   } catch (err) {
     logUpstream("groq", model, err instanceof Error ? err.name : "network");
     return null;
@@ -125,6 +141,7 @@ async function tryGemini(params: GenerateParams): Promise<SamModelResult | null>
       }
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
       };
       const text = data.candidates?.[0]?.content?.parts
         ?.map((p) => p.text ?? "")
@@ -134,7 +151,15 @@ async function tryGemini(params: GenerateParams): Promise<SamModelResult | null>
         logUpstream("gemini", model, "empty");
         continue;
       }
-      return { text, provider: "gemini", model };
+      return {
+          text,
+          provider: "gemini",
+          model,
+          usage: {
+            promptTokens: data.usageMetadata?.promptTokenCount,
+            completionTokens: data.usageMetadata?.candidatesTokenCount,
+          },
+        };
     } catch (err) {
       logUpstream("gemini", model, err instanceof Error ? err.name : "network");
     }

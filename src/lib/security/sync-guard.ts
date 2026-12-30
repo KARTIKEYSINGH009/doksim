@@ -9,6 +9,8 @@ import {
   UnsupportedMediaTypeError,
 } from "@/lib/security/origin";
 import { getSyncRepository, type SyncRepository } from "@/lib/db/repository";
+import { enforceBetaGate } from "@/lib/beta/gate";
+import { BetaStoreUnavailableError, type BetaRepository } from "@/lib/beta/repository";
 
 export type SyncRouteGuardResult =
   | { ok: true; session: SessionData; repo: SyncRepository; errorResponse: null }
@@ -21,6 +23,9 @@ export async function guardSyncRoute(
     requireJson?: boolean;
     env?: ServerEnv;
     sessionOverride?: SessionData | null;
+    requireBetaGate?: boolean;
+    betaRepo?: BetaRepository;
+    betaGateEnabled?: boolean;
   }
 ): Promise<SyncRouteGuardResult> {
   const env = options?.env ?? getEnv();
@@ -88,6 +93,40 @@ export async function guardSyncRoute(
           errorResponse: NextResponse.json(
             { error: "unsupported_media_type" },
             { status: 415, headers: { "Cache-Control": "no-store" } }
+          ),
+        };
+      }
+      throw err;
+    }
+  }
+
+  // 2b. Beta gate for cases/import (before sync availability + consent).
+  // Privacy/export/delete/logout routes never pass requireBetaGate.
+  if (options?.requireBetaGate) {
+    try {
+      const betaGate = await enforceBetaGate({
+        userSub: session.sub,
+        email: session.user.email,
+        name: session.user.name,
+        emailVerified: true,
+        repo: options.betaRepo,
+        enabled: options.betaGateEnabled ?? env.BETA_GATE_ENABLED,
+        adminEmailsRaw: env.ADMIN_EMAILS,
+        allowlistRaw: env.BETA_ALLOWLIST_EMAILS,
+        cohortCap: env.BETA_MAX_MEMBERS,
+      });
+      if (!betaGate.allowed) {
+        return { ok: false, session: null, repo: null, errorResponse: betaGate.errorResponse };
+      }
+    } catch (err) {
+      if (err instanceof BetaStoreUnavailableError) {
+        return {
+          ok: false,
+          session: null,
+          repo: null,
+          errorResponse: NextResponse.json(
+            { error: "beta_store_unavailable", message: err.message },
+            { status: 503, headers: { "Cache-Control": "no-store" } }
           ),
         };
       }

@@ -10,6 +10,7 @@ export interface RedisLike {
   set(key: string, value: string | number, opts?: { ex?: number }): Promise<unknown>;
   del(...keys: string[]): Promise<number>;
   incr(key: string): Promise<number>;
+  incrby(key: string, amount: number): Promise<number>;
   expire(key: string, seconds: number): Promise<number>;
   eval<T = unknown>(script: string, keys: string[], args: (string | number)[]): Promise<T>;
 }

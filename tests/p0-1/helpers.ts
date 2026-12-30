@@ -33,6 +33,12 @@ export function makeTestEnv(overrides: Partial<ServerEnv> = {}): ServerEnv {
     DATABASE_URL_UNPOOLED: undefined,
     VERCEL_ENV: "preview",
     VERCEL_GIT_COMMIT_REF: "staging",
+    BETA_GATE_ENABLED: false,
+    NEXT_PUBLIC_BETA_GATE_ENABLED: false,
+    BETA_MAX_MEMBERS: 20,
+    BETA_INVITE_PEPPER: undefined,
+    BETA_INVITE_PEPPER_PREVIOUS: undefined,
+    BETA_ALLOWLIST_EMAILS: undefined,
     VERCEL_GIT_COMMIT_SHA: "abc1234def5678",
     ...overrides,
   };
