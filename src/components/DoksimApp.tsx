@@ -15,6 +15,11 @@ import { ConsentModal } from "./privacy/ConsentModal";
 import { ReviewRedactSheet } from "./privacy/ReviewRedactSheet";
 import { PrivacySettingsPanel } from "./privacy/PrivacySettingsPanel";
 import { PrivacyFooterLinks } from "./privacy/PrivacyFooterLinks";
+import { useBetaController } from "@/hooks/useBetaController";
+import { BetaInviteSheet } from "./beta/BetaInviteSheet";
+import { BetaOnboardingSheet, SAMPLE_SYNTHETIC_CONVERSATION } from "./beta/BetaOnboardingSheet";
+import { BetaFeedbackSheet } from "./beta/BetaFeedbackSheet";
+import { BetaLimitNotice } from "./beta/BetaLimitNotice";
 
 /* Sam's room, v3. One continuous thread, Sam beside you,
    evidence kept beside the conversation. He speaks first; reading a
@@ -263,6 +268,7 @@ export function DoksimApp() {
       window.location.href = "/";
     },
   });
+  const beta = useBetaController({ isSignedIn: auth.state === "user" });
   const [scene, setScene] = useState<Scene>("sit");
   const [tab, setTab] = useState<Tab>("today");
   const [turns, setTurns] = useState<Turn[]>([
@@ -566,8 +572,12 @@ ${callback}` }];
   const openVoice = useCallback(() => {
     callSamBack();
     setVoiceNotice("");
+    if (beta.status?.gateEnabled && !beta.status.member) {
+      beta.openGateSheet();
+      return;
+    }
     setVoiceOpen(true);
-  }, [callSamBack]);
+  }, [callSamBack, beta]);
   const toggleTheme = () => {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
@@ -693,7 +703,7 @@ ${callback}` }];
       const gated = await privacy.sendProtectedText({
         text: userText,
         source: "chat_message",
-        sendFn: (redacted) => fetch("/api/chat", {
+        sendFn: (redacted) => beta.executeWithBetaRecovery(() => fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
           body: JSON.stringify({
@@ -705,7 +715,7 @@ ${callback}` }];
             redaction_version: redacted.redaction_version,
             redaction_overrides: redacted.redaction_overrides,
           }),
-        }),
+        })),
       });
       if (gated.cancelled || !gated.response) {
         setTalk(gated.finalText);
@@ -1012,7 +1022,7 @@ ${callback}` }];
       const gated = await privacy.sendProtectedText({
         text: transcript,
         source: pinned?.thumbs.length ? "extracted_file" : "pasted_conversation",
-        sendFn: (redacted) => fetch("/api/read", {
+        sendFn: (redacted) => beta.executeWithBetaRecovery(() => fetch("/api/read", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-doksim-session": doksimSessionId() },
           body: JSON.stringify({
@@ -1022,7 +1032,7 @@ ${callback}` }];
             redaction_overrides: redacted.redaction_overrides,
             register: { primaryAxis: "BOLD", edgeAxis: "BLUNT", directAxis: "DIRECT", trustAxis: userHunch.trim() ? "TESTING" : "TRUSTING" },
           }),
-        }),
+        })),
       });
       if (gated.cancelled || !gated.response) {
         setNotice(gated.calmError || "Nothing was sent. Your reviewed words are untouched.");
@@ -1439,6 +1449,11 @@ ${callback}` }];
             <h1 className="font-serif font-bold text-[18px] tracking-tight lg:hidden">Doksim</h1>
           )}
           <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            {beta.status?.gateEnabled && beta.status.member && (
+              <button type="button" className="btn-quiet !py-2 !px-3 !text-[13px]" onClick={beta.openFeedback}>
+                Beta feedback
+              </button>
+            )}
             {report && (
               <button type="button" className="btn-secondary !py-2 !px-3.5 !text-[13px]" aria-label={deskOpen ? "Close desk drawer" : "Open desk drawer"} aria-expanded={deskOpen}
                 onClick={() => deskOpen ? closeDesk() : openDesk()}>
@@ -1469,6 +1484,12 @@ ${callback}` }];
         </div>
       </header>
 
+      <BetaLimitNotice
+        visible={beta.limitNotice.visible}
+        reason={beta.limitNotice.reason}
+        resetLabel={beta.limitNotice.resetLabel}
+        onDismiss={beta.dismissLimitNotice}
+      />
       {/* Internally scrolling compact thread. Document never scrolls. */}
       <div ref={mainRef} data-thread-scroll="true" className="thread-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain">
       <div className={`mx-auto px-4 pt-5 pb-6 flex flex-col gap-5 min-h-full transition-[max-width] duration-500 ${deskOpen ? "max-w-[700px]" : "max-w-[800px]"}`}>
@@ -1822,7 +1843,7 @@ ${callback}` }];
         )}
       </aside>
 
-      <SamVoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} onStatus={setVoiceStatus} isSignedIn={auth.state === "user"} privacy={privacy} />
+      <SamVoicePanel open={voiceOpen} onClose={() => setVoiceOpen(false)} onStatus={setVoiceStatus} isSignedIn={auth.state === "user"} privacy={privacy} executeWithBetaRecovery={beta.executeWithBetaRecovery} />
       {privacySettingsOpen && auth.state === "user" && (
         <div className="fixed inset-0 z-[65] flex items-center justify-center bg-black/50 p-3" role="presentation">
           <div role="dialog" aria-modal="true" aria-label="Privacy and data settings" className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-[28px] border border-hairline bg-surface p-3 sm:p-4 shadow-lift">
@@ -1830,10 +1851,36 @@ ${callback}` }];
               <PrivacyFooterLinks showReopenConsent={privacy.declinedRequired} onReopenConsent={() => privacy.openConsentModalManual()} />
               <button type="button" onClick={() => setPrivacySettingsOpen(false)} className="btn-quiet !px-3 !py-1.5 text-[12px]">Close</button>
             </div>
-            <PrivacySettingsPanel consents={privacy.consents} onRefreshConsents={privacy.refreshConsents} onAccountDeleted={privacy.onAccountDeletedOrDeclined} />
+            <PrivacySettingsPanel consents={privacy.consents} onRefreshConsents={privacy.refreshConsents} onAccountDeleted={privacy.onAccountDeletedOrDeclined} betaStatus={beta.status} />
           </div>
         </div>
       )}
+      <BetaInviteSheet
+        open={beta.showGateSheet}
+        cohortFull={beta.status?.cohortFull ?? false}
+        userEmail={auth.state === "user" ? auth.user.email : null}
+        onRedeemed={beta.handleRedeemSuccess}
+        onStayGuest={beta.closeGateSheet}
+      />
+      <BetaOnboardingSheet
+        open={beta.showOnboardingSheet && !privacy.consentModal}
+        onComplete={(options) => {
+          void beta.handleOnboardingComplete(options);
+          if (options?.loadSample) {
+            setComposerMode("read");
+            setComposer(SAMPLE_SYNTHETIC_CONVERSATION);
+            setReviewLines(SAMPLE_SYNTHETIC_CONVERSATION.split("\n").filter((l) => l.trim()).map((l) => ({ text: l, keep: true })));
+            setPinned({ label: "Sample conversation", transcript: SAMPLE_SYNTHETIC_CONVERSATION, pages: [SAMPLE_SYNTHETIC_CONVERSATION], thumbs: [] });
+            goScene("review");
+          }
+        }}
+        onSkip={() => void beta.closeOnboardingSheet()}
+      />
+      <BetaFeedbackSheet
+        open={beta.showFeedbackSheet}
+        currentRedactedExcerpt={pinned?.transcript}
+        onClose={beta.closeFeedback}
+      />
       <ConsentModal open={Boolean(privacy.consentModal)} missing={privacy.consentModal?.missing ?? []} dismissible={privacy.consentModal?.dismissible ?? true} onComplete={privacy.handleConsentModalComplete} onDecline={privacy.handleConsentModalDecline} />
       <ReviewRedactSheet open={Boolean(privacy.reviewSheet)} initialText={privacy.reviewSheet?.initialText ?? ""} flaggedCategories={privacy.reviewSheet?.flaggedCategories} bannerMessage={privacy.reviewSheet?.bannerMessage} existingTokenMap={privacy.reviewSheet?.existingTokenMap} onConfirm={privacy.handleReviewConfirm} onCancel={privacy.handleReviewCancel} />
       <CaseDrawer open={drawerOpen} initialFileId={drawerFileId} unlockedIds={unlockedFiles}
