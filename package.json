@@ -10,10 +10,20 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "eval:ci": "tsx evals/run.ts --mode=fixture",
+    "eval:live:groq": "tsx evals/run.ts --mode=live --provider=groq",
+    "eval:live:gemini": "tsx evals/run.ts --mode=live --provider=gemini",
+    "eval:record": "tsx evals/run.ts --mode=live --provider=groq --record",
+    "launch:gate": "tsx scripts/launch-gate.ts",
+    "verify:staging": "tsx scripts/verify-staging.ts",
+    "eval:live:proof": "tsx scripts/eval-live-runner.ts",
+    "beta:wave": "tsx scripts/beta-wave-ops.ts",
+    "prod:smoke": "tsx scripts/prod-smoke.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4",
+    "@sentry/nextjs": "^8.55.2",
     "@upstash/redis": "^1.41.1",
     "drizzle-orm": "^0.38.4",
     "jose": "^6.3.1",
@@ -38,6 +48,7 @@
     "jsdom": "^25.0.1",
     "postcss": "8.4.49",
     "tailwindcss": "3.4.17",
+    "tsx": "^4.23.18",
     "typescript": "5.7.3",
     "vitest": "^2.1.9"
   }
